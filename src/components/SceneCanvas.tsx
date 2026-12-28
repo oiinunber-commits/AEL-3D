@@ -411,8 +411,8 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
                   if (typeof std.metalness === 'number') std.metalness = 0;
                   if (typeof std.roughness === 'number') std.roughness = Math.min(std.roughness, 0.85);
                   if (typeof std.envMapIntensity === 'number') std.envMapIntensity = 0.45;
-                  // Realce quente leve: pão dourado e queijo vivo, sem neon.
-                  if (std.color) std.color.setRGB(1.1, 1.0, 0.9);
+                  // Realce quente bem leve (textura fotografica nao precisa de empurrao).
+                  if (std.color) std.color.setRGB(1.04, 1.0, 0.96);
                 });
               });
               const box = new THREE.Box3().setFromObject(model);

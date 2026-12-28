@@ -284,11 +284,15 @@ Sem preencher o `.env`, ele roda em modo demonstração local.
   proporcional à lata de 350 ml. Sem preencher, vale o padrão pelo tipo de
   item. Produto já cadastrado sem tamanho: exclua e cadastre de novo com o
   tamanho, ou rode o `schema.sql` atualizado e preencha nos próximos.
-- A demonstração usa o modelo "Classic Cheeseburger" da Mint, licença **CC0**
-  (uso comercial permitido): https://mint.gg/free-3d-models/classic-cheeseburger
-  O crédito aparece na tela 3D da demonstração e a textura foi tratada
-  (menos saturação) para não parecer plástico. Troque pelo modelo real de
-  cada loja — o escaneado do produto de verdade é o que vende.
+- A demonstração usa scan de fotogrametria de hambúrguer real:
+  "CBJ Handy Size Burger - DSLR (Final)" por Recreate AR Labs, licença
+  **CC BY 4.0** (uso comercial permitido com crédito):
+  https://sketchfab.com/3d-models/3dcafb3039c44209bbd7e62b30eac2c4
+  O crédito aparece na tela 3D da demonstração, como a licença exige, e
+  também está embutido no arquivo .glb. O modelo foi otimizado para
+  celular (malha simplificada, textura fotográfica de 1024px). Troque
+  pelo modelo real de cada loja — o escaneado do produto de verdade é o
+  que vende.
 - Acompanhamentos (Coca/suco/batata/sobremesa) são desenhos 3D simples gerados
   no código, em escala coerente com o produto, para montar a cena na mesa.
 

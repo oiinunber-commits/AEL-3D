@@ -96,14 +96,14 @@ export function buildExplodedBurger(
   // (UV do lathe: v=0 no topo do perfil = parte de baixo do canvas.)
   const bunTopTex = canvasTexture(512, 256, (c) => {
     const g = c.createLinearGradient(0, 256, 0, 0);
-    g.addColorStop(0, '#a8540f');
-    g.addColorStop(0.35, '#cf7418');
-    g.addColorStop(0.62, '#e79a3c');
+    g.addColorStop(0, '#8a3d08');
+    g.addColorStop(0.35, '#b95c10');
+    g.addColorStop(0.62, '#dd8626');
     g.addColorStop(0.85, '#f3cf96');
     g.addColorStop(1, '#f7e3ba');
     c.fillStyle = g;
     c.fillRect(0, 0, 512, 256);
-    speckle(c, 512, 256, 260, ['#8a430c', '#f6b95c', '#fff1d6'], 7);
+    speckle(c, 512, 256, 900, ['#7a3607', '#c96f16', '#f2a94e', '#ffe9c4'], 4);
   });
   const bunBaseTex = canvasTexture(512, 256, (c) => {
     const g = c.createLinearGradient(0, 256, 0, 0);
@@ -143,7 +143,7 @@ export function buildExplodedBurger(
   const pattyTopTex = canvasTexture(384, 384, (c) => {
     c.fillStyle = '#6e3a1c';
     c.fillRect(0, 0, 384, 384);
-    speckle(c, 384, 384, 900, ['#4a2410', '#8a5026', '#a9713a', '#2e1508'], 8);
+    speckle(c, 384, 384, 2400, ['#4a2410', '#8a5026', '#a9713a', '#2e1508', '#c98a48'], 5);
     c.save();
     c.translate(192, 192);
     c.rotate(-0.6);
@@ -159,7 +159,16 @@ export function buildExplodedBurger(
     g.addColorStop(1, '#40200d');
     c.fillStyle = g;
     c.fillRect(0, 0, 512, 128);
-    speckle(c, 512, 128, 700, ['#2e1508', '#96602e', '#c98a48'], 6);
+    speckle(c, 512, 128, 1800, ['#2e1508', '#96602e', '#c98a48', '#5d3013'], 4);
+  });
+  const cheeseTex = canvasTexture(256, 256, (c) => {
+    const g = c.createRadialGradient(110, 100, 20, 128, 128, 190);
+    g.addColorStop(0, '#ffc21f');
+    g.addColorStop(0.55, '#f5a623');
+    g.addColorStop(1, '#e8890c');
+    c.fillStyle = g;
+    c.fillRect(0, 0, 256, 256);
+    speckle(c, 256, 256, 500, ['#ffd34d', '#e8890c', '#fff3c4'], 5);
   });
   const baconTex = canvasTexture(256, 96, (c) => {
     c.fillStyle = '#a63d40';
@@ -202,18 +211,18 @@ export function buildExplodedBurger(
     const positions: number[] = [];
     const colors: number[] = [];
     const indices: number[] = [];
-    const dark = new three.Color(0x2e7d32);
-    const light = new three.Color(0x8fd14f);
-    const rib = new three.Color(0xcdeea0);
+    const dark = new three.Color(0x2c6628);
+    const light = new three.Color(0x69a83e);
+    const rib = new three.Color(0xb7d488);
     for (let ring = 0; ring <= rings; ring++) {
       const fr = ring / rings;
       for (let s = 0; s <= segs; s++) {
         const a = (s / segs) * Math.PI * 2;
-        const wobble = 1 + Math.sin(a * 7 + fr * 3) * 0.05 * fr;
+        const wobble = 1 + Math.sin(a * 7 + fr * 3) * 0.09 * fr + Math.sin(a * 17) * 0.03 * fr;
         const r = R * 1.08 * scale * fr * wobble;
         const y = lift
-          + Math.sin(a * 7 + fr * 4.2) * 0.045 * fr * fr
-          + Math.sin(a * 13) * 0.016 * fr
+          + Math.sin(a * 7 + fr * 4.2) * 0.075 * fr * fr
+          + Math.sin(a * 13 + fr * 6) * 0.03 * fr
           + fr * fr * 0.02;
         positions.push(Math.cos(a) * r, y, Math.sin(a) * r);
         const mix = fr < 0.25
@@ -249,7 +258,7 @@ export function buildExplodedBurger(
         const bun = lathe(
           [[0, 0.34], [0.42, 0.335], [0.75, 0.29], [0.93, 0.2], [1, 0.09], [0.98, 0.015], [0.8, 0], [0, 0]]
             .map(([x, y]) => [x * R, y] as [number, number]),
-          physical({ map: bunTopTex, roughness: 0.3, clearcoat: 0.7, clearcoatRoughness: 0.32 }),
+          physical({ map: bunTopTex, roughness: 0.2, clearcoat: 0.9, clearcoatRoughness: 0.22 }),
         );
         g.add(bun);
         break;
@@ -269,7 +278,7 @@ export function buildExplodedBurger(
         break;
       }
       case 'tomate': {
-        const side = physical({ color: 0xc22418, roughness: 0.22, clearcoat: 0.8, clearcoatRoughness: 0.25 });
+        const side = physical({ color: 0xb01e12, roughness: 0.16, clearcoat: 0.95, clearcoatRoughness: 0.18 });
         const face = physical({ map: tomatoTex, roughness: 0.28, clearcoat: 0.6, clearcoatRoughness: 0.3 });
         const slice = new three.Mesh(
           new three.CylinderGeometry(R * 0.84, R * 0.84, 0.075, 56),
@@ -295,9 +304,17 @@ export function buildExplodedBurger(
         }
         geo.computeVertexNormals();
         const cheese = new three.Mesh(geo, physical({
-          color: 0xf5a623, roughness: 0.24, clearcoat: 0.75,
-          clearcoatRoughness: 0.28, side: three.DoubleSide,
+          map: cheeseTex, roughness: 0.18, clearcoat: 0.9,
+          clearcoatRoughness: 0.2, side: three.DoubleSide,
         }));
+        // Ponta de queijo derretendo e caindo, como na referencia.
+        const tipMat = physical({ color: 0xf59e0b, roughness: 0.16, clearcoat: 0.9, clearcoatRoughness: 0.2 });
+        [[0.62, 0.62], [-0.62, 0.62], [0.62, -0.62], [-0.62, -0.62]].forEach(([fx, fz], i) => {
+          const tip = new three.Mesh(new three.ConeGeometry(0.055, 0.2 + (i % 2) * 0.07, 16), tipMat);
+          tip.rotation.x = Math.PI;
+          tip.position.set(fx * R * 1.18, -0.06, fz * R * 1.18);
+          g.add(tip);
+        });
         cheese.rotation.y = Math.PI / 4 + 0.12;
         g.add(cheese);
         break;
@@ -325,8 +342,8 @@ export function buildExplodedBurger(
         // Pingos de suco escorrendo, como na referência.
         const dripMat = physical({ color: 0xb45a12, roughness: 0.12, clearcoat: 1 });
         [0.5, 2.2, 3.6, 5.3].forEach((a, i) => {
-          const drip = new three.Mesh(new three.SphereGeometry(0.026, 14, 12), dripMat);
-          drip.scale.set(0.8, 1.9 + (i % 3) * 0.5, 0.8);
+          const drip = new three.Mesh(new three.SphereGeometry(0.034, 14, 12), dripMat);
+          drip.scale.set(0.75, 2.4 + (i % 3) * 0.7, 0.75);
           drip.position.set(Math.cos(a) * R * 0.93, -0.035, Math.sin(a) * R * 0.93);
           g.add(drip);
         });
@@ -454,7 +471,7 @@ export function buildExplodedBurger(
 
   // Pilha de baixo para cima; a lista vem de cima para baixo.
   const bottomUp = [...layers].reverse();
-  const gap = 0.17;
+  const gap = 0.26;
   const explodedTotal = bottomUp.reduce((sum, l) => sum + THICKNESS[l.kind], 0)
     + gap * Math.max(0, bottomUp.length - 1);
   const explodedStart = 0.18;

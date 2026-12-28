@@ -5,18 +5,20 @@ import type { Post, Product, Store } from './types';
  * configurado (ou quando a loja do link ainda não existe).
  * Fica escrito na tela que é demonstração — nada aqui é cliente de verdade.
  *
- * Modelo 3D de demonstração: "Classic Cheeseburger" da Mint, licença CC0
- * (uso comercial permitido), https://mint.gg/free-3d-models/classic-cheeseburger
- * O arquivo fica em public/models/ e é servido pela própria origem do site:
- * o CDN da Mint não manda cabeçalho CORS e o navegador bloqueava o GLB
- * cross-origin (a câmera abria, mas o lanche 3D nunca aparecia).
- * A textura foi tratada (menos saturação/neon) para não parecer plástico —
- * a licença CC0 permite modificar. Cada loja troca pelo GLB escaneado do
- * produto real dela (campo model_url).
+ * Modelo 3D de demonstração: scan de fotogrametria (DSLR) de hambúrguer
+ * real, "CBJ Handy Size Burger - DSLR (Final)" de Recreate AR Labs,
+ * licença CC BY 4.0 (uso comercial permitido com crédito):
+ * https://sketchfab.com/3d-models/3dcafb3039c44209bbd7e62b30eac2c4
+ * O arquivo fica em public/models/ e é servido pela própria origem do site
+ * (sem depender de CDN externo/CORS). Foi otimizado para celular: malha
+ * simplificada, normais calculadas e material padrão, mantendo a textura
+ * fotográfica de 1024px. O crédito aparece na tela 3D da demonstração,
+ * como a licença exige. Cada loja troca pelo GLB escaneado do produto
+ * real dela (campo model_url).
  */
 // BASE_URL acompanha o subcaminho da hospedagem (ex.: /AEL-3D/ no GitHub Pages).
 export const DEMO_MODEL_URL = `${import.meta.env.BASE_URL}models/classic-cheeseburger.glb`;
-export const DEMO_MODEL_CREDIT = 'Modelo de demonstração: Mint (CC0)';
+export const DEMO_MODEL_CREDIT = 'Modelo de demonstração: "CBJ Handy Size Burger" por Recreate AR Labs, CC BY 4.0';
 
 export const demoStore: Store = {
   id: 'demo-store',
