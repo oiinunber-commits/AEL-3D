@@ -98,6 +98,7 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
   const [pPrice, setPPrice] = useState('');
   const [pCategory, setPCategory] = useState('Destaques');
   const [pDesc, setPDesc] = useState('');
+  const [pIngredients, setPIngredients] = useState('');
   const [pImage, setPImage] = useState('');
   const [pModel, setPModel] = useState('');
   const [pRealSize, setPRealSize] = useState('');
@@ -256,6 +257,8 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
       store_id: store.id,
       name: pName.trim(),
       description: pDesc.trim() || null,
+      // Só envia se preenchido: banco antigo sem a coluna continua aceitando.
+      ...(pIngredients.trim() ? { ingredients: pIngredients.trim().slice(0, 500) } : {}),
       category: pCategory.trim() || 'Destaques',
       price_cents: price,
       image_url: pImage.trim() || null,
@@ -265,7 +268,7 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
     });
     setBusy(false);
     if (err) { fail(err.message); return; }
-    setPName(''); setPPrice(''); setPDesc(''); setPImage(''); setPModel(''); setPRealSize('');
+    setPName(''); setPPrice(''); setPDesc(''); setPIngredients(''); setPImage(''); setPModel(''); setPRealSize('');
     flash('Produto adicionado ao catálogo.');
     void loadStoreData();
   };
@@ -415,30 +418,30 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
     canvas.height = H;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    const gold = '#d4a94e';
-    const goldDark = '#b98a35';
-    const cream = '#f5efe2';
-    const muted = 'rgba(245,239,226,0.62)';
+    const accent = '#ff7900';
+    const accentDark = '#f96d00';
+    const cream = '#ffffff';
+    const muted = 'rgba(255,255,255,0.62)';
 
-    // Fundo escuro premium com brilho dourado suave no topo.
+    // Fundo escuro premium com brilho laranja suave no topo.
     const bg = ctx.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, '#191920');
-    bg.addColorStop(0.55, '#101013');
-    bg.addColorStop(1, '#0b0b0d');
+    bg.addColorStop(0, '#1b1b20');
+    bg.addColorStop(0.55, '#0e0e11');
+    bg.addColorStop(1, '#09090b');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
     const glow = ctx.createRadialGradient(W / 2, 190, 40, W / 2, 190, 560);
-    glow.addColorStop(0, 'rgba(212,169,78,0.20)');
-    glow.addColorStop(1, 'rgba(212,169,78,0)');
+    glow.addColorStop(0, 'rgba(255,121,0,0.20)');
+    glow.addColorStop(1, 'rgba(255,121,0,0)');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, W, 760);
 
-    // Moldura dourada dupla.
-    ctx.strokeStyle = 'rgba(212,169,78,0.85)';
+    // Moldura laranja dupla.
+    ctx.strokeStyle = 'rgba(255,121,0,0.85)';
     ctx.lineWidth = 3;
     roundedRect(ctx, 36, 36, W - 72, H - 72, 44);
     ctx.stroke();
-    ctx.strokeStyle = 'rgba(212,169,78,0.28)';
+    ctx.strokeStyle = 'rgba(255,121,0,0.28)';
     ctx.lineWidth = 1.5;
     roundedRect(ctx, 54, 54, W - 108, H - 108, 36);
     ctx.stroke();
@@ -446,7 +449,7 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    // Logo da loja (ou monograma dourado com as iniciais).
+    // Logo da loja (ou monograma laranja com as iniciais).
     const logoCx = W / 2;
     const logoCy = 205;
     const logoR = 84;
@@ -463,17 +466,17 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
       ctx.drawImage(logoImg, logoCx - w / 2, logoCy - h / 2, w, h);
     } else {
       const grad = ctx.createLinearGradient(logoCx - logoR, logoCy - logoR, logoCx + logoR, logoCy + logoR);
-      grad.addColorStop(0, gold);
-      grad.addColorStop(1, goldDark);
+      grad.addColorStop(0, accent);
+      grad.addColorStop(1, accentDark);
       ctx.fillStyle = grad;
       ctx.fillRect(logoCx - logoR, logoCy - logoR, logoR * 2, logoR * 2);
       const initials = store.name.split(' ').slice(0, 2).map((w) => w[0]).join('').toUpperCase();
-      ctx.fillStyle = '#171204';
-      ctx.font = '800 64px Arial, sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 64px Manrope, Arial, sans-serif';
       ctx.fillText(initials, logoCx, logoCy + 2);
     }
     ctx.restore();
-    ctx.strokeStyle = 'rgba(212,169,78,0.7)';
+    ctx.strokeStyle = 'rgba(255,121,0,0.7)';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.arc(logoCx, logoCy, logoR, 0, Math.PI * 2);
@@ -481,7 +484,7 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
 
     // Nome da loja (até 2 linhas).
     ctx.fillStyle = cream;
-    ctx.font = '800 70px Arial, sans-serif';
+    ctx.font = '800 70px Manrope, Arial, sans-serif';
     const nameLines = wrapLines(ctx, store.name, 960, 2);
     let y = 352;
     for (const line of nameLines) {
@@ -497,10 +500,10 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
         ? 'e veja o produto em 3D'
         : 'e veja preços e agende seu horário';
     ctx.fillStyle = cream;
-    ctx.font = '750 60px Arial, sans-serif';
+    ctx.font = '750 60px Manrope, Arial, sans-serif';
     ctx.fillText(headline, W / 2, y + 26);
-    ctx.fillStyle = gold;
-    ctx.font = '650 42px Arial, sans-serif';
+    ctx.fillStyle = accent;
+    ctx.font = '650 42px Manrope, Arial, sans-serif';
     ctx.fillText(subline, W / 2, y + 92);
 
     // QR grande sobre cartão branco (contraste máximo para ler de longe).
@@ -523,15 +526,15 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
     // Selo da mesa (ou balcão).
     const pillY = cardY + cardSize + 34;
     const pillText = qrTable ? `MESA ${qrTable}` : 'BALCÃO';
-    ctx.font = '800 46px Arial, sans-serif';
+    ctx.font = '800 46px Manrope, Arial, sans-serif';
     const pillW = Math.max(360, ctx.measureText(pillText).width + 130);
     const pillGrad = ctx.createLinearGradient(W / 2 - pillW / 2, pillY, W / 2 + pillW / 2, pillY + 92);
-    pillGrad.addColorStop(0, gold);
-    pillGrad.addColorStop(1, goldDark);
+    pillGrad.addColorStop(0, accent);
+    pillGrad.addColorStop(1, accentDark);
     ctx.fillStyle = pillGrad;
     roundedRect(ctx, W / 2 - pillW / 2, pillY, pillW, 92, 46);
     ctx.fill();
-    ctx.fillStyle = '#171204';
+    ctx.fillStyle = '#ffffff';
     ctx.fillText(pillText, W / 2, pillY + 48);
 
     // Passos curtinhos.
@@ -539,15 +542,15 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
       ? '1 · Aponte    2 · Veja em 3D    3 · Peça pela mesa'
       : '1 · Aponte    2 · Veja o catálogo    3 · Peça pelo app';
     ctx.fillStyle = muted;
-    ctx.font = '600 33px Arial, sans-serif';
+    ctx.font = '600 33px Manrope, Arial, sans-serif';
     ctx.fillText(steps, W / 2, pillY + 150);
 
     // Marca discreta + endereço para digitar se a câmera falhar.
-    ctx.fillStyle = gold;
-    ctx.font = '800 38px Arial, sans-serif';
+    ctx.fillStyle = accent;
+    ctx.font = '800 38px Manrope, Arial, sans-serif';
     ctx.fillText('A E L   3 D', W / 2, H - 128);
     ctx.fillStyle = muted;
-    ctx.font = '500 27px Arial, sans-serif';
+    ctx.font = '500 27px Manrope, Arial, sans-serif';
     ctx.fillText(qrUrl.replace(/^https?:\/\//, ''), W / 2, H - 82, 1000);
 
     return canvas;
@@ -707,6 +710,9 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
             </div>
             <label>Descrição curta</label>
             <input value={pDesc} onChange={(e) => setPDesc(e.target.value)} />
+            <label>Ingredientes (separados por vírgula, opcional)</label>
+            <input value={pIngredients} onChange={(e) => setPIngredients(e.target.value)} placeholder="Ex.: Pão brioche, Carne, Queijo, Bacon" maxLength={500} />
+            <p className="muted" style={{ marginTop: 6 }}>Aparecem em chips na tela do produto em 3D.</p>
             <label>Foto do produto (enviar arquivo ou colar link)</label>
             <input type="file" accept="image/*" onChange={async (e) => {
               const f = e.target.files?.[0]; if (!f) return;

@@ -176,29 +176,30 @@ export default function Feed({ store, posts, products, user, demoMode, onRequire
               ) : null}
               <div className="post-shade" />
               <div className="post-info">
+                <div className="post-store">{store.name} <span className="verified" aria-hidden>●</span></div>
                 <div className="pname">{product?.name ?? store.name}</div>
                 {post.caption && <div className="pcaption">{post.caption}</div>}
                 {product && <div className="pprice">{brl(product.price_cents)}</div>}
                 {product && (
-                  <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
-                    <button className="btn primary small" onClick={() => onAddToCart(product)}>Pedir agora</button>
-                    <button className="btn small" onClick={() => onOpen3d(product)}>
-                      <IconCube size={16} /> Ver na mesa
+                  <div className="post-cta">
+                    <button className="btn primary" onClick={() => onAddToCart(product)}>Pedir agora</button>
+                    <button className="btn glass" onClick={() => onOpen3d(product)}>
+                      <IconCube size={16} /> 3D
                     </button>
                   </div>
                 )}
               </div>
               <div className="post-actions">
                 <button className={liked ? 'liked' : ''} onClick={() => void toggleLike(post)} aria-label="Curtir">
-                  <IconHeart filled={liked} />
+                  <span className="bubble"><IconHeart filled={liked} /></span>
                   {likeCounts[post.id] ?? 0}
                 </button>
                 <button onClick={() => void openComments(post)} aria-label="Comentários">
-                  <IconComment />
+                  <span className="bubble"><IconComment /></span>
                   Comentar
                 </button>
                 <button onClick={() => void share(post)} aria-label="Compartilhar">
-                  <IconShare />
+                  <span className="bubble"><IconShare /></span>
                   Enviar
                 </button>
               </div>

@@ -73,3 +73,7 @@ export const IconGoogle = ({ size = 18 }: P) => (
 export const IconDownload = ({ size = 18 }: P) => (
   <svg {...base(size)}><path d="M12 4v10m0 0 4-4m-4 4-4-4" /><path d="M5 19h14" /></svg>
 );
+
+export const IconCart = ({ size = 20 }: P) => (
+  <svg {...base(size)}><circle cx="9" cy="20" r="1.4" /><circle cx="17" cy="20" r="1.4" /><path d="M3 4h2l2.4 11.2a1.5 1.5 0 0 0 1.5 1.2h7.9a1.5 1.5 0 0 0 1.5-1.2L20 8H6" /></svg>
+);

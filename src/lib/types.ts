@@ -64,6 +64,8 @@ export interface Product {
   model_url: string | null;
   /** Largura/diâmetro real do produto em cm (opcional; escala o 3D na mesa). */
   real_size_cm?: number | null;
+  /** Ingredientes separados por vírgula (opcional; chips na tela do produto). */
+  ingredients?: string | null;
   active: boolean;
   sort_order: number;
 }
@@ -143,6 +145,16 @@ export function realSizeCm(product: Pick<Product, 'name' | 'category' | 'real_si
     || text.includes('sanduiche')
   ) return 12;
   return 15;
+}
+
+/** Ingredientes do produto como lista (campo texto separado por vírgula). */
+export function productIngredients(product: Pick<Product, 'ingredients'>): string[] {
+  if (!product.ingredients) return [];
+  return product.ingredients
+    .split(/[,;•]/)
+    .map((i) => i.trim())
+    .filter(Boolean)
+    .slice(0, 12);
 }
 
 export function brl(cents: number): string {

@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#0b0b0d"/>
-  <g fill="none" stroke="#d4a94e" stroke-width="26" stroke-linejoin="round">
+  <rect width="512" height="512" rx="96" fill="#09090b"/>
+  <g fill="none" stroke="#ff7900" stroke-width="26" stroke-linejoin="round">
     <path d="M256 92 404 176v160L256 420 108 336V176Z"/>
     <path d="M108 176l148 84 148-84M256 260v160"/>
   </g>
-  <text x="256" y="478" text-anchor="middle" font-family="Arial, sans-serif" font-size="44" font-weight="700" fill="#f5efe2" letter-spacing="6">AEL 3D</text>
+  <text x="256" y="478" text-anchor="middle" font-family="Arial, sans-serif" font-size="44" font-weight="700" fill="#ffffff" letter-spacing="6">AEL 3D</text>
 </svg>

@@ -3,7 +3,7 @@ import type { User } from '@supabase/supabase-js';
 import { signInWithEmail, signInWithGoogle, signOut, signUpWithEmail, supabase, supabaseConfigured, userAvatar, userDisplayName } from './lib/supabase';
 import { demoPosts, demoProducts, demoStore, DEMO_MODEL_CREDIT } from './lib/demo';
 import type { CartItem, Post, Product, Store } from './lib/types';
-import { brl, realSizeCm, SEGMENT_LABELS } from './lib/types';
+import { brl, productIngredients, realSizeCm, SEGMENT_LABELS } from './lib/types';
 import Feed from './components/Feed';
 import InstallApp from './components/InstallApp';
 const OwnerPanel = lazy(() => import('./components/OwnerPanel'));
@@ -12,7 +12,7 @@ const ProductViewer = lazy(() => import('./components/ProductViewer'));
 import SceneCanvas, { SCENE_MAX_SCALE, SCENE_MIN_SCALE, SIDES, type SideKey } from './components/SceneCanvas';
 import CameraTable, { requestCameraStream } from './components/CameraTable';
 import ModelState, { type ModelStatus } from './components/ModelState';
-import { IconBag, IconChevronL, IconChevronR, IconCube, IconGift, IconGoogle, IconMenu, IconPlay, IconRotateL, IconRotateR, IconX } from './components/icons';
+import { IconBag, IconCart, IconChevronL, IconChevronR, IconCube, IconGift, IconGoogle, IconMenu, IconPlay, IconRotateL, IconRotateR, IconX } from './components/icons';
 
 type View = 'feed' | 'catalogo' | '3d' | 'pedido' | 'fidelidade' | 'painel';
 
@@ -39,6 +39,7 @@ export default function App() {
   const [selected3d, setSelected3d] = useState<Product | null>(null);
   const [sides, setSides] = useState<SideKey[]>([]);
   const [scale3d, setScale3d] = useState(1);
+  const [qty3d, setQty3d] = useState(1);
   const [spin, setSpin] = useState(0);
   const [modelStatus, setModelStatus] = useState<ModelStatus>('loading');
   const [modelRetry, setModelRetry] = useState(0);
@@ -160,6 +161,7 @@ export default function App() {
 
   const open3d = (product: Product) => {
     setSelected3d(product);
+    setQty3d(1);
     setModelStatus('loading');
     setView('3d');
   };
@@ -228,7 +230,7 @@ export default function App() {
 
   const addSceneToOrder = () => {
     if (!product3d) return;
-    addToCart(product3d);
+    addToCart(product3d, qty3d);
     sides.forEach((key) => {
       const p = sideProduct(key);
       if (p && p.id !== product3d.id) addToCart(p);
@@ -410,8 +412,8 @@ export default function App() {
         ) : view === '3d' ? (
           <div>
             <div className="section" style={{ paddingBottom: 8 }}>
-              <h2>Produto em 3D na mesa</h2>
-              <p className="muted">Escolha o item, gire com o dedo e veja na sua mesa pela câmera.</p>
+              <h2>Produto em 3D</h2>
+              <p className="muted">Gire com o dedo, aproxime com a pinça e veja na sua mesa pela câmera.</p>
             </div>
             <div className="chips">
               {products.map((p) => (
@@ -427,6 +429,7 @@ export default function App() {
             {product3d && (
               <>
                 <div className="viewer">
+                  <span className="badge-360">3D · 360°</span>
                   <SceneCanvas
                     key={`${product3d.id}-${modelRetry}`}
                     product={product3d}
@@ -476,7 +479,32 @@ export default function App() {
                     {product3d.name} · {brl(product3d.price_cents)} · ≈{String(realSizeCm(product3d)).replace('.', ',')} cm (tamanho aproximado do real) · arraste para girar · pinça ajusta
                   </div>
                 </div>
-                <div className="chips" style={{ paddingTop: 12 }}>
+                <div className="product-detail">
+                  <div className="pname">{product3d.name}</div>
+                  {product3d.description && <div className="pdesc">{product3d.description}</div>}
+                  {productIngredients(product3d).length > 0 && (
+                    <>
+                      <div className="ingredients" aria-label="Ingredientes">
+                        {productIngredients(product3d).map((ing) => (
+                          <span className="ingredient" key={ing}>
+                            <span className="dot">{ing.slice(0, 1).toUpperCase()}</span>
+                            {ing}
+                          </span>
+                        ))}
+                      </div>
+                      {demoMode && <p className="muted" style={{ margin: '2px 0 0' }}>Ingredientes de exemplo da demonstração.</p>}
+                    </>
+                  )}
+                </div>
+                <div className="qty-price-row">
+                  <div className="qty-pill" aria-label="Quantidade">
+                    <button aria-label="Diminuir quantidade" onClick={() => setQty3d((v) => Math.max(1, v - 1))}>−</button>
+                    <strong>{qty3d}</strong>
+                    <button aria-label="Aumentar quantidade" onClick={() => setQty3d((v) => Math.min(99, v + 1))}>+</button>
+                  </div>
+                  <span className="big-price">{brl(product3d.price_cents * qty3d + sidesTotal)}</span>
+                </div>
+                <div className="chips" style={{ paddingTop: 14 }}>
                   {SIDES.map((s) => (
                     <button key={s.key} className={`chip${sides.includes(s.key) ? ' on' : ''}`} onClick={() => toggleSide(s.key)}>
                       {s.label}
@@ -500,8 +528,8 @@ export default function App() {
                   >
                     Abrir câmera e colocar na mesa
                   </button>
-                  <button className="btn" onClick={addSceneToOrder}>
-                    Adicionar ao pedido · {brl(product3d.price_cents + sidesTotal)}
+                  <button className="btn cta" onClick={addSceneToOrder}>
+                    <IconCart size={19} /> Adicionar ao carrinho · {brl(product3d.price_cents * qty3d + sidesTotal)}
                   </button>
                 </div>
                 {demoMode && <p className="credit">{DEMO_MODEL_CREDIT} · cada loja usa o modelo escaneado do produto real dela</p>}

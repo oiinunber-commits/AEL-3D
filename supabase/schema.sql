@@ -112,6 +112,7 @@ create table if not exists public.products (
   video_url text check (char_length(video_url) <= 500),
   model_url text check (char_length(model_url) <= 500), -- GLB do produto escaneado
   real_size_cm numeric(5,1) check (real_size_cm is null or real_size_cm between 1 and 200),
+  ingredients text check (char_length(ingredients) <= 500), -- separados por vírgula
   active boolean not null default true,
   sort_order integer not null default 0,
   created_at timestamptz not null default now()
@@ -124,6 +125,12 @@ create index if not exists products_store_idx on public.products (store_id, sort
 alter table public.products
   add column if not exists real_size_cm numeric(5,1)
     check (real_size_cm is null or real_size_cm between 1 and 200);
+
+-- Ingredientes (separados por vírgula) exibidos em chips na tela do produto;
+-- a RLS de products já cobre a coluna (leitura pública, escrita só do dono).
+alter table public.products
+  add column if not exists ingredients text
+    check (char_length(ingredients) <= 500);
 
 -- ---------------------------------------------------------------------
 -- Feed de vídeos do dono
