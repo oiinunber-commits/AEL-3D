@@ -81,3 +81,16 @@ export const IconLayers = ({ size = 20 }: P) => (
 export const IconCart = ({ size = 20 }: P) => (
   <svg {...base(size)}><circle cx="9" cy="20" r="1.4" /><circle cx="17" cy="20" r="1.4" /><path d="M3 4h2l2.4 11.2a1.5 1.5 0 0 0 1.5 1.2h7.9a1.5 1.5 0 0 0 1.5-1.2L20 8H6" /></svg>
 );
+
+export const IconUser = ({ size = 22 }: P) => (
+  <svg {...base(size)}><circle cx="12" cy="8" r="3.6" /><path d="M5 20c1.4-3.2 4-4.8 7-4.8s5.6 1.6 7 4.8" /></svg>
+);
+export const IconBookmark = ({ size = 24, filled = false }: P & { filled?: boolean }) => (
+  <svg {...base(size)} fill={filled ? 'currentColor' : 'none'}><path d="M7 4h10v16l-5-3.6L7 20Z" /></svg>
+);
+export const IconRefresh = ({ size = 18 }: P) => (
+  <svg {...base(size)}><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" /><path d="M17.8 3.8v3.7h-3.7" /></svg>
+);
+export const IconReceipt = ({ size = 22 }: P) => (
+  <svg {...base(size)}><path d="M6 3h12v18l-2-1.4L14 21l-2-1.4L10 21l-2-1.4L6 21Z" /><path d="M9 8h6M9 12h6" /></svg>
+);

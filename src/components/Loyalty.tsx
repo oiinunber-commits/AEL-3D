@@ -10,6 +10,8 @@ interface Props {
   user: User | null;
   demoMode: boolean;
   onRequireLogin: () => void;
+  /** Dentro da área do cliente: sem repetir o título grande da aba. */
+  embedded?: boolean;
 }
 
 /** Exemplo da demonstração (rotulado na tela, sem persistência nenhuma). */
@@ -20,7 +22,7 @@ const DEMO_STAMPS = 6;
  * Regra anti-fraude: quem lança o carimbo é o dono/caixa, no painel dele,
  * usando o código curto que o cliente mostra. O cliente nunca se carimba.
  */
-export default function Loyalty({ store, user, demoMode, onRequireLogin }: Props) {
+export default function Loyalty({ store, user, demoMode, onRequireLogin, embedded = false }: Props) {
   const goal = loyaltyGoal(store);
   const prize = loyaltyPrize(store);
   const enabled = loyaltyEnabled(store);
@@ -73,9 +75,13 @@ export default function Loyalty({ store, user, demoMode, onRequireLogin }: Props
   return (
     <div>
       <div className="section" style={{ paddingBottom: 4 }}>
-        <h2 style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <IconGift /> Fidelidade
-        </h2>
+        {embedded ? (
+          <h3 className="account-h3"><IconGift size={20} /> Fidelidade nesta loja</h3>
+        ) : (
+          <h2 style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <IconGift /> Fidelidade
+          </h2>
+        )}
         <p className="muted">
           Junte {goal} carimbos na {store.name} e ganhe: <strong>{prize}</strong>.
         </p>

@@ -18,6 +18,10 @@
 --    carimbos; lançar carimbo e resgatar prêmio só pelas funções
 --    give_loyalty_stamp / redeem_loyalty_prize, que conferem no servidor
 --    se quem chama é o dono daquela loja. Sem política de escrita direta.
+--  * Área do cliente: favoritos e pedidos só do próprio cliente
+--    (user_id/customer_id = auth.uid()). Acompanhamento sem login só com o
+--    token secreto do pedido (get_order_tracking), guardado no aparelho de
+--    quem pediu — saber o número da mesa não revela pedido de ninguém.
 --  * A chave service_role nunca vai para o navegador; o app usa só a anon key.
 -- =====================================================================
 
@@ -184,6 +188,15 @@ create table if not exists public.orders (
 );
 
 create index if not exists orders_store_idx on public.orders (store_id, created_at desc);
+create index if not exists orders_customer_idx on public.orders (customer_id, created_at desc);
+
+-- Token secreto de acompanhamento: quem fez o pedido (mesmo sem login)
+-- guarda este token no aparelho e consulta o status por ele. É aleatório
+-- (uuid) e nunca aparece em listagem pública.
+alter table public.orders
+  add column if not exists tracking_token uuid not null default gen_random_uuid();
+create unique index if not exists orders_tracking_token_idx
+  on public.orders (tracking_token);
 
 create table if not exists public.order_items (
   id uuid primary key default gen_random_uuid(),
@@ -199,13 +212,15 @@ create index if not exists order_items_order_idx on public.order_items (order_id
 -- Cria o pedido calculando tudo a partir do catálogo salvo.
 -- p_items: [{"product_id": "...", "quantity": 2}, ...]
 -- Funciona sem login (cliente da mesa) e logado (grava customer_id).
-create or replace function public.create_order(
+-- Devolve {"order_id": ..., "tracking_token": ...} para acompanhamento.
+drop function if exists public.create_order(text, integer, text, jsonb);
+create function public.create_order(
   p_store_slug text,
   p_table_number integer,
   p_customer_name text,
   p_items jsonb
 )
-returns uuid
+returns jsonb
 language plpgsql
 security definer
 set search_path = public
@@ -213,6 +228,7 @@ as $$
 declare
   v_store public.stores%rowtype;
   v_order_id uuid;
+  v_tracking_token uuid;
   v_total integer := 0;
   v_item jsonb;
   v_product public.products%rowtype;
@@ -260,13 +276,77 @@ begin
     raise exception 'Pedido sem itens.';
   end if;
 
-  update public.orders set total_cents = v_total where id = v_order_id;
-  return v_order_id;
+  update public.orders set total_cents = v_total where id = v_order_id
+    returning tracking_token into v_tracking_token;
+  return jsonb_build_object(
+    'order_id', v_order_id,
+    'tracking_token', v_tracking_token
+  );
 end;
 $$;
 
 revoke all on function public.create_order(text, integer, text, jsonb) from public;
 grant execute on function public.create_order(text, integer, text, jsonb) to anon, authenticated;
+
+-- Acompanhamento do pedido pelo token secreto de quem pediu.
+-- Sem o token exato, não devolve nada (nem confirma que o pedido existe).
+create or replace function public.get_order_tracking(
+  p_order_id uuid,
+  p_tracking_token uuid
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_order public.orders%rowtype;
+  v_store_name text;
+begin
+  if p_order_id is null or p_tracking_token is null then
+    return null;
+  end if;
+  select * into v_order from public.orders o
+   where o.id = p_order_id and o.tracking_token = p_tracking_token;
+  if not found then
+    return null;
+  end if;
+  select s.name into v_store_name from public.stores s where s.id = v_order.store_id;
+  return jsonb_build_object(
+    'order_id', v_order.id,
+    'status', v_order.status,
+    'table_number', v_order.table_number,
+    'total_cents', v_order.total_cents,
+    'created_at', v_order.created_at,
+    'store_name', v_store_name,
+    'items', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'name', oi.name_snapshot,
+        'quantity', oi.quantity,
+        'price_cents', oi.price_cents_snapshot
+      ) order by oi.id)
+      from public.order_items oi where oi.order_id = v_order.id
+    ), '[]'::jsonb)
+  );
+end;
+$$;
+
+revoke all on function public.get_order_tracking(uuid, uuid) from public;
+grant execute on function public.get_order_tracking(uuid, uuid) to anon, authenticated;
+
+-- ---------------------------------------------------------------------
+-- Favoritos do cliente (área do cliente). Só o próprio vê/mexe.
+-- ---------------------------------------------------------------------
+create table if not exists public.favorites (
+  user_id uuid not null references auth.users (id) on delete cascade,
+  product_id uuid not null references public.products (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (user_id, product_id)
+);
+
+create index if not exists favorites_user_idx
+  on public.favorites (user_id, created_at desc);
 
 -- ---------------------------------------------------------------------
 -- Escaneamento 3D do produto real (fotos -> modelo). Só o dono vê.
@@ -580,6 +660,7 @@ alter table public.product_scans enable row level security;
 alter table public.loyalty_codes enable row level security;
 alter table public.loyalty_stamps enable row level security;
 alter table public.loyalty_redemptions enable row level security;
+alter table public.favorites enable row level security;
 
 -- Perfis: leitura pública (nome/foto no comentário); escrita só do próprio.
 drop policy if exists "profiles_select" on public.profiles;
@@ -690,6 +771,83 @@ create policy "loyalty_stamps_select" on public.loyalty_stamps for select
 drop policy if exists "loyalty_redemptions_select" on public.loyalty_redemptions;
 create policy "loyalty_redemptions_select" on public.loyalty_redemptions for select
   using (customer_id = auth.uid() or public.is_store_owner(store_id));
+
+-- Favoritos: leitura/escrita só do próprio cliente. Ao favoritar, o
+-- produto precisa estar ativo (não dá para sondar produto oculto/alheio).
+drop policy if exists "favorites_select_own" on public.favorites;
+create policy "favorites_select_own" on public.favorites for select
+  using (user_id = auth.uid());
+drop policy if exists "favorites_insert_own" on public.favorites;
+create policy "favorites_insert_own" on public.favorites for insert
+  with check (
+    user_id = auth.uid()
+    and exists (
+      select 1 from public.products p
+      where p.id = favorites.product_id and p.active = true
+    )
+  );
+drop policy if exists "favorites_delete_own" on public.favorites;
+create policy "favorites_delete_own" on public.favorites for delete
+  using (user_id = auth.uid());
+
+-- Visualizações da loja: evento REAL registrado quando alguém abre a loja.
+-- O dono abrindo a própria loja NÃO conta (conferido no servidor).
+-- Sem política de insert direto: só pela função record_store_view.
+create table if not exists public.store_views (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores (id) on delete cascade,
+  viewer_id uuid references auth.users (id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create index if not exists store_views_store_idx
+  on public.store_views (store_id, created_at desc);
+alter table public.store_views enable row level security;
+drop policy if exists "store_views_select_owner" on public.store_views;
+create policy "store_views_select_owner" on public.store_views for select
+  using (public.is_store_owner(store_id));
+
+create or replace function public.record_store_view(p_store_slug text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_store public.stores%rowtype;
+begin
+  select * into v_store from public.stores where slug = p_store_slug;
+  if not found then return; end if;
+  -- Dono não conta como cliente na própria loja.
+  if auth.uid() is not null and auth.uid() = v_store.owner_id then return; end if;
+  -- Cliente logado: no máximo 1 visualização a cada 30 minutos por loja.
+  if auth.uid() is not null and exists (
+    select 1 from public.store_views sv
+    where sv.store_id = v_store.id and sv.viewer_id = auth.uid()
+      and sv.created_at > now() - interval '30 minutes'
+  ) then return; end if;
+  insert into public.store_views (store_id, viewer_id)
+  values (v_store.id, auth.uid());
+end;
+$$;
+revoke all on function public.record_store_view(text) from public;
+grant execute on function public.record_store_view(text) to anon, authenticated;
+
+-- Realtime do status do pedido (área do cliente). A RLS continua valendo:
+-- cada cliente só recebe eventos dos próprios pedidos. Idempotente.
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public' and tablename = 'orders'
+  ) then
+    alter publication supabase_realtime add table public.orders;
+  end if;
+exception when undefined_object then
+  -- Projeto sem a publicação do Realtime: o botão Atualizar cobre.
+  null;
+end;
+$$;
 
 -- =====================================================================
 -- Storage: bucket público "media" (vídeos/fotos/logo/modelos GLB)

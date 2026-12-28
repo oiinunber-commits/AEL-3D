@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react
 import type { User } from '@supabase/supabase-js';
 import { signInWithEmail, signInWithGoogle, signOut, signUpWithEmail, supabase, supabaseConfigured, userAvatar, userDisplayName } from './lib/supabase';
 import { demoPosts, demoProducts, demoStore, DEMO_MODEL_CREDIT } from './lib/demo';
-import type { CartItem, Post, Product, Store } from './lib/types';
+import type { CartItem, OrderRow, Post, Product, Store } from './lib/types';
 import { brl, productIngredients, realSizeCm, SEGMENT_LABELS } from './lib/types';
 import { burgerLayers, isBurgerProduct } from './lib/burgerLayers';
 import Feed from './components/Feed';
@@ -10,12 +10,15 @@ import InstallApp from './components/InstallApp';
 const OwnerPanel = lazy(() => import('./components/OwnerPanel'));
 const Loyalty = lazy(() => import('./components/Loyalty'));
 const ProductViewer = lazy(() => import('./components/ProductViewer'));
+const CustomerAccount = lazy(() => import('./components/CustomerAccount'));
+import OrderTracking from './components/OrderTracking';
+import Welcome from './components/Welcome';
 import SceneCanvas, { SCENE_MAX_SCALE, SCENE_MIN_SCALE, SIDES, type SideKey } from './components/SceneCanvas';
 import CameraTable, { requestCameraStream } from './components/CameraTable';
 import ModelState, { type ModelStatus } from './components/ModelState';
-import { IconBag, IconCart, IconChevronL, IconChevronR, IconCube, IconGift, IconGoogle, IconLayers, IconMenu, IconPlay, IconRotateL, IconRotateR, IconX } from './components/icons';
+import { IconBag, IconCart, IconChevronL, IconChevronR, IconCube, IconGift, IconGoogle, IconHeart, IconLayers, IconMenu, IconPlay, IconRotateL, IconRotateR, IconUser, IconX } from './components/icons';
 
-type View = 'feed' | 'catalogo' | '3d' | 'pedido' | 'fidelidade' | 'painel';
+type View = 'feed' | 'catalogo' | '3d' | 'pedido' | 'fidelidade' | 'painel' | 'conta';
 
 function readParams() {
   const params = new URLSearchParams(window.location.search);
@@ -59,7 +62,32 @@ export default function App() {
   const [orderMessage, setOrderMessage] = useState<string | null>(null);
   const [sendingOrder, setSendingOrder] = useState(false);
   const [allStores, setAllStores] = useState<Store[]>([]);
+  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
+  const [favoriteMessage, setFavoriteMessage] = useState<string | null>(null);
+  // Último pedido enviado neste aparelho (acompanhamento com token secreto).
+  const [lastOrder, setLastOrder] = useState<{
+    id: string; token: string | null; status: OrderRow['status'];
+    totalCents: number; tableNumber: number | null; demo: boolean;
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem('ael3d-last-order');
+      return raw ? JSON.parse(raw) : null;
+    } catch { return null; }
+  });
   const [photoViewer, setPhotoViewer] = useState<{ list: Product[]; index: number } | null>(null);
+  // Boas-vindas: só na primeira abertura sem login. Quem vem do QR da mesa
+  // (?loja=&mesa=) entra direto na loja, sem tela no caminho.
+  const [showWelcome, setShowWelcome] = useState<boolean>(() => {
+    if (mesaParam) return false;
+    try { return localStorage.getItem('ael3d-welcome-seen') !== '1'; } catch { return true; }
+  });
+  const dismissWelcome = useCallback(() => {
+    setShowWelcome(false);
+    try { localStorage.setItem('ael3d-welcome-seen', '1'); } catch { /* ok */ }
+  }, []);
+
+  // Quem já logou (inclusive voltando do Google) não vê as boas-vindas de novo.
+  useEffect(() => { if (user) dismissWelcome(); }, [user, dismissWelcome]);
 
   // Sessão do Supabase Auth (e-mail/senha ou Google)
   useEffect(() => {
@@ -126,6 +154,92 @@ export default function App() {
 
   useEffect(() => { void loadStore(lojaParam); }, [loadStore, lojaParam]);
 
+  // Visualização real da loja (métrica honesta do painel): registra 1x por
+  // sessão neste aparelho; o servidor não conta o dono na própria loja.
+  useEffect(() => {
+    if (!supabase || demoMode || !store || !authReady) return;
+    if (user && user.id === store.owner_id) return;
+    const key = `ael3d-viewed-${store.slug}`;
+    try {
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, '1');
+    } catch { /* sem sessionStorage: registra mesmo assim, servidor limita logado */ }
+    void supabase.rpc('record_store_view', { p_store_slug: store.slug });
+  }, [demoMode, store, authReady, user]);
+
+  // Favoritos: conta real no banco (RLS só os próprios) ou, na
+  // demonstração, salvos só neste aparelho e rotulados como exemplo.
+  useEffect(() => {
+    if (demoMode) {
+      try {
+        const raw = localStorage.getItem('ael3d-demo-favorites');
+        setFavoriteIds(new Set(raw ? JSON.parse(raw) : []));
+      } catch { setFavoriteIds(new Set()); }
+      return;
+    }
+    if (!supabase || !user) { setFavoriteIds(new Set()); return; }
+    let cancelled = false;
+    supabase.from('favorites').select('product_id').eq('user_id', user.id).limit(200)
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (!error && data) {
+          setFavoriteIds(new Set(data.map((r: { product_id: string }) => r.product_id)));
+        }
+      });
+    return () => { cancelled = true; };
+  }, [demoMode, user]);
+
+  const toggleFavorite = useCallback(async (product: Product) => {
+    const isFav = favoriteIds.has(product.id);
+    const apply = (next: Set<string>) => {
+      setFavoriteIds(next);
+      if (demoMode) {
+        try { localStorage.setItem('ael3d-demo-favorites', JSON.stringify([...next])); } catch { /* aparelho sem espaço */ }
+      }
+    };
+    if (demoMode) {
+      const next = new Set(favoriteIds);
+      if (isFav) next.delete(product.id); else next.add(product.id);
+      apply(next);
+      setFavoriteMessage(isFav
+        ? `${product.name} saiu dos favoritos (demonstração, salvo só neste aparelho).`
+        : `${product.name} salvo nos favoritos (demonstração, salvo só neste aparelho). Veja em Minha conta.`);
+      return;
+    }
+    if (!user || !supabase) { requireLoginRef.current(); return; }
+    const next = new Set(favoriteIds);
+    if (isFav) next.delete(product.id); else next.add(product.id);
+    apply(next);
+    const { error } = isFav
+      ? await supabase.from('favorites').delete().eq('user_id', user.id).eq('product_id', product.id)
+      : await supabase.from('favorites').insert({ user_id: user.id, product_id: product.id });
+    if (error) {
+      apply(favoriteIds);
+      setFavoriteMessage('Não consegui salvar o favorito agora. Se a loja acabou de ativar, pode faltar atualizar o banco (rodar o supabase/schema.sql novo).');
+    } else {
+      setFavoriteMessage(isFav ? `${product.name} saiu dos seus favoritos.` : `${product.name} salvo nos seus favoritos. Veja em Minha conta.`);
+    }
+  }, [demoMode, favoriteIds, user]);
+
+  // Acompanhamento do último pedido: o token secreto (só neste aparelho)
+  // autoriza ler o status mesmo sem login, sem expor pedido de ninguém.
+  const refreshLastOrder = useCallback(async () => {
+    if (!lastOrder || lastOrder.demo || !lastOrder.token || !supabase) return;
+    const { data, error } = await supabase.rpc('get_order_tracking', {
+      p_order_id: lastOrder.id,
+      p_tracking_token: lastOrder.token,
+    });
+    if (error || !data) return;
+    const status = (data as { status?: OrderRow['status'] }).status;
+    if (status && status !== lastOrder.status) {
+      const updated = { ...lastOrder, status };
+      setLastOrder(updated);
+      try { localStorage.setItem('ael3d-last-order', JSON.stringify(updated)); } catch { /* ok */ }
+    }
+  }, [lastOrder]);
+
+  useEffect(() => { void refreshLastOrder(); }, [refreshLastOrder]);
+
   const labels = SEGMENT_LABELS[store?.segment ?? 'alimentacao'];
   const categories = useMemo(
     () => ['Tudo', ...Array.from(new Set(products.map((p) => p.category)))],
@@ -175,12 +289,14 @@ export default function App() {
     setView('3d');
   };
 
-  const requireLogin = (who: 'cliente' | 'dono' = 'cliente') => {
+  const requireLogin = (who: 'cliente' | 'dono' = 'cliente', mode: 'entrar' | 'criar' = 'entrar') => {
     setLoginError(null);
     setLoginSuccess(null);
     setLoginPassword('');
+    setLoginMode(mode);
     setLoginSheet(who);
   };
+  const requireLoginRef = { current: () => requireLogin('cliente') };
 
   const switchLoginMode = (mode: 'entrar' | 'criar') => {
     setLoginMode(mode);
@@ -222,6 +338,7 @@ export default function App() {
     // Sessão ativa: o listener de auth atualiza o usuário.
     const wasOwner = loginSheet === 'dono';
     setLoginSheet(null);
+    dismissWelcome();
     if (wasOwner) setView('painel');
   };
 
@@ -255,13 +372,19 @@ export default function App() {
         `Demonstração: pedido ${tableNumber ? `da Mesa ${tableNumber} ` : ''}registrado só nesta tela (${brl(cartTotal)}). ` +
         'Com o Supabase configurado, ele cai no painel do dono identificado pela mesa.',
       );
+      const demoOrder = {
+        id: `demo-${Date.now()}`, token: null, status: 'preparando' as OrderRow['status'],
+        totalCents: cartTotal, tableNumber, demo: true,
+      };
+      setLastOrder(demoOrder);
+      try { localStorage.setItem('ael3d-last-order', JSON.stringify(demoOrder)); } catch { /* ok */ }
       setCart([]);
       return;
     }
     setSendingOrder(true);
     setOrderMessage(null);
     // Preço/total são calculados no servidor (função create_order).
-    const { error } = await supabase.rpc('create_order', {
+    const { data: created, error } = await supabase.rpc('create_order', {
       p_store_slug: store.slug,
       p_table_number: tableNumber,
       p_customer_name: customerName.trim() || (user ? userDisplayName(user) : null),
@@ -277,6 +400,20 @@ export default function App() {
         ? `Pedido enviado para a cozinha · Mesa ${tableNumber}. Total ${brl(cartTotal)}.`
         : `Pedido enviado. Total ${brl(cartTotal)}.`,
     );
+    // Schema novo devolve { order_id, tracking_token }; banco antigo, só o id.
+    const createdObj = (created && typeof created === 'object')
+      ? created as { order_id?: string; tracking_token?: string }
+      : null;
+    const orderId = createdObj?.order_id ?? (typeof created === 'string' ? created : null);
+    if (orderId) {
+      const sent = {
+        id: orderId, token: createdObj?.tracking_token ?? null,
+        status: 'novo' as OrderRow['status'],
+        totalCents: cartTotal, tableNumber, demo: false,
+      };
+      setLastOrder(sent);
+      try { localStorage.setItem('ael3d-last-order', JSON.stringify(sent)); } catch { /* ok */ }
+    }
     setCart([]);
   };
 
@@ -327,22 +464,19 @@ export default function App() {
         </div>
         {tableNumber && <span className="badge table">Mesa {tableNumber}</span>}
         <InstallApp />
-        {user ? (
-          <>
-            <button className="btn small" onClick={openOwnerPanel}>Painel do dono</button>
-            {userAvatar(user)
-              ? <img className="avatar" src={userAvatar(user)!} alt={userDisplayName(user)} title={userDisplayName(user)} />
-              : <span className="store-logo" style={{ width: 34, height: 34, borderRadius: '50%', fontSize: 13 }}>{userDisplayName(user).slice(0, 1)}</span>}
-            <button className="btn small ghost" onClick={() => void signOut()}>Sair</button>
-          </>
-        ) : (
-          <>
-            <button className="btn small" onClick={() => requireLogin('cliente')}>
-              Entrar
-            </button>
-            <button className="btn small ghost" onClick={openOwnerPanel}>Sou o dono</button>
-          </>
-        )}
+        <button
+          className={`btn small account-btn${view === 'conta' ? ' primary' : ''}`}
+          onClick={() => setView('conta')}
+          aria-label="Minha conta"
+        >
+          {user && userAvatar(user)
+            ? <img className="avatar account-avatar-top" src={userAvatar(user)!} alt="" />
+            : <IconUser size={17} />}
+          <span className="account-label">Minha conta</span>
+        </button>
+        <button className="btn small ghost owner-btn" onClick={openOwnerPanel}>
+          {user ? 'Painel do dono' : 'Sou o dono'}
+        </button>
       </header>
 
       {!supabaseConfigured && (
@@ -352,6 +486,15 @@ export default function App() {
         </div>
       )}
       {loadError && supabaseConfigured && <div className="notice">{loadError}</div>}
+      {favoriteMessage && (
+        <div className="notice" role="status">
+          {favoriteMessage}{' '}
+          <button className="notice-link" onClick={() => { setFavoriteMessage(null); setView('conta'); }}>
+            Abrir Minha conta
+          </button>
+          <button className="notice-link" onClick={() => setFavoriteMessage(null)} aria-label="Fechar aviso">✕</button>
+        </div>
+      )}
 
       <main>
         {view === 'painel' && user && supabaseConfigured ? (
@@ -373,6 +516,8 @@ export default function App() {
             onRequireLogin={() => requireLogin('cliente')}
             onOpen3d={open3d}
             onAddToCart={(p) => { addToCart(p); setView('pedido'); }}
+            favoriteIds={favoriteIds}
+            onToggleFavorite={(p) => void toggleFavorite(p)}
           />
         ) : view === 'catalogo' ? (
           <div>
@@ -404,7 +549,15 @@ export default function App() {
                     {p.description && <div className="desc">{p.description}</div>}
                     <div className="card-row">
                       <span className="price">{brl(p.price_cents)}</span>
-                      <span style={{ display: 'flex', gap: 8 }}>
+                      <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                        <button
+                          className={`fav-btn${favoriteIds.has(p.id) ? ' on' : ''}`}
+                          onClick={() => void toggleFavorite(p)}
+                          aria-label={favoriteIds.has(p.id) ? `Remover ${p.name} dos favoritos` : `Salvar ${p.name} nos favoritos`}
+                          aria-pressed={favoriteIds.has(p.id)}
+                        >
+                          <IconHeart size={19} filled={favoriteIds.has(p.id)} />
+                        </button>
                         <button className="btn small" onClick={() => open3d(p)} aria-label={`Ver ${p.name} em 3D`}>
                           <IconCube size={16} /> 3D
                         </button>
@@ -519,10 +672,23 @@ export default function App() {
                   </div>
                 </div>
                 <div className="product-detail">
-                  <div className="pname">{product3d.name}</div>
-                  {product3d.description && <div className="pdesc">{product3d.description}</div>}
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+                    <div className="pname" style={{ flex: 1, minWidth: 0 }}>{product3d.name}</div>
+                    <button
+                      className={`fav-btn big${favoriteIds.has(product3d.id) ? ' on' : ''}`}
+                      onClick={() => void toggleFavorite(product3d)}
+                      aria-label={favoriteIds.has(product3d.id) ? 'Remover dos favoritos' : 'Salvar nos favoritos'}
+                      aria-pressed={favoriteIds.has(product3d.id)}
+                    >
+                      <IconHeart size={22} filled={favoriteIds.has(product3d.id)} />
+                    </button>
+                  </div>
                   {productIngredients(product3d).length > 0 && (
                     <>
+                      <div className="ingredients-title">
+                        Ingredientes
+                        {demoMode && <span className="example-tag">exemplo da demonstração</span>}
+                      </div>
                       <div className="ingredients" aria-label="Ingredientes">
                         {productIngredients(product3d).map((ing) => {
                           const layerColor = layers3d.find((l) => l.label === ing)?.color;
@@ -546,9 +712,9 @@ export default function App() {
                           Camadas ilustrativas dos ingredientes cadastrados — o modelo na mesa é o produto montado.
                         </p>
                       )}
-                      {demoMode && <p className="muted" style={{ margin: '2px 0 0' }}>Ingredientes de exemplo da demonstração.</p>}
                     </>
                   )}
+                  {product3d.description && <div className="pdesc" style={{ marginTop: 12 }}>{product3d.description}</div>}
                 </div>
                 <div className="qty-price-row">
                   <div className="qty-pill" aria-label="Quantidade">
@@ -590,6 +756,27 @@ export default function App() {
               </>
             )}
           </div>
+        ) : view === 'conta' && store ? (
+          <Suspense fallback={<div className="section"><p className="muted">Abrindo sua conta…</p></div>}>
+            <CustomerAccount
+              store={store}
+              user={user}
+              demoMode={demoMode}
+              products={products}
+              favoriteIds={favoriteIds}
+              onToggleFavorite={(p) => void toggleFavorite(p)}
+              onRequireLogin={(mode) => requireLogin('cliente', mode ?? 'entrar')}
+              onOpen3d={open3d}
+              onAddToCart={(p) => { addToCart(p); setView('pedido'); }}
+              onReorder={(items) => {
+                items.forEach(({ product, quantity }) => addToCart(product, quantity));
+                setView('pedido');
+              }}
+              onOpenCatalog={() => setView('catalogo')}
+              onSignOut={() => { void signOut(); setView('feed'); }}
+              onShowWelcome={() => setShowWelcome(true)}
+            />
+          </Suspense>
         ) : view === 'fidelidade' && store ? (
           <Suspense fallback={<div className="section"><p className="muted">Abrindo sua fidelidade…</p></div>}>
             <Loyalty
@@ -608,6 +795,34 @@ export default function App() {
                 : <p className="muted">Sem mesa identificada. Se estiver no local, leia o QR Code da sua mesa.</p>}
             </div>
             {orderMessage && <div className="notice">{orderMessage}</div>}
+            {lastOrder && (
+              <div className="order-card" style={{ marginTop: 12 }}>
+                <div className="order-head">
+                  <div>
+                    <strong>Acompanhar seu pedido</strong>
+                    <div className="muted">
+                      {lastOrder.tableNumber ? `Mesa ${lastOrder.tableNumber} · ` : ''}
+                      Total {brl(lastOrder.totalCents)}
+                      {lastOrder.demo ? ' · exemplo da demonstração' : ''}
+                    </div>
+                  </div>
+                  {!lastOrder.demo && lastOrder.token && (
+                    <button className="btn small" onClick={() => void refreshLastOrder()}>Atualizar</button>
+                  )}
+                </div>
+                <OrderTracking status={lastOrder.status} />
+                <p className="muted" style={{ margin: '8px 0 0' }}>
+                  {lastOrder.demo
+                    ? 'Na demonstração o status é de exemplo. Com a loja de verdade, ele muda quando o dono avança o pedido no painel dele.'
+                    : user
+                      ? 'Este pedido também fica em Minha conta, com o histórico completo.'
+                      : 'Guarde esta tela para acompanhar. Entrando na sua conta antes de pedir, o pedido fica no seu histórico.'}
+                </p>
+                <button className="btn small" style={{ marginTop: 10 }} onClick={() => setView('conta')}>
+                  Abrir Minha conta
+                </button>
+              </div>
+            )}
             {cart.length === 0 ? (
               <div className="section">
                 <p className="muted">Pedido vazio por enquanto.</p>
@@ -665,7 +880,7 @@ export default function App() {
                   )}
                   {!user && supabaseConfigured && (
                     <button className="btn" onClick={() => requireLogin('cliente')}>
-                      Entrar com e-mail e senha (opcional)
+                      Entrar para acompanhar este pedido na sua conta (opcional)
                     </button>
                   )}
                 </div>
@@ -720,6 +935,17 @@ export default function App() {
             setPhotoViewer({ list: products, index: Math.max(0, products.findIndex((p) => p.id === product3d.id)) });
           }}
           initialStream={camera.stream}
+        />
+      )}
+
+      {showWelcome && authReady && !user && !loginSheet && (
+        <Welcome
+          storeName={store && !demoMode ? store.name : null}
+          demoMode={demoMode}
+          heroProduct={products.find((p) => p.model_url) ?? products[0] ?? null}
+          onLogin={(mode) => requireLogin('cliente', mode)}
+          onSkip={dismissWelcome}
+          onOwner={() => { dismissWelcome(); openOwnerPanel(); }}
         />
       )}
 

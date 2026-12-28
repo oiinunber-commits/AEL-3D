@@ -99,6 +99,7 @@ export interface OrderRow {
   created_at: string;
   order_items?: {
     id: string;
+    product_id?: string | null;
     name_snapshot: string;
     price_cents_snapshot: number;
     quantity: number;
@@ -174,3 +175,25 @@ export function storeLink(slug: string, table?: number | null): string {
   if (table) params.set('mesa', String(table));
   return `${publicBaseUrl()}/?${params.toString()}`;
 }
+
+/** Favorito do cliente (produto salvo na conta; RLS: só o próprio). */
+export interface FavoriteRow {
+  user_id: string;
+  product_id: string;
+  created_at: string;
+  products?: (Product & { stores?: { name: string; slug: string } | null }) | null;
+}
+
+/** Pedido na área do cliente (todas as lojas, com itens e nome da loja). */
+export interface CustomerOrder extends OrderRow {
+  customer_id: string | null;
+  stores?: { name: string; slug: string } | null;
+}
+
+export const ORDER_STATUS_LABELS: Record<OrderRow['status'], string> = {
+  novo: 'Recebido',
+  preparando: 'Preparando',
+  pronto: 'Pronto',
+  entregue: 'Entregue',
+  cancelado: 'Cancelado',
+};

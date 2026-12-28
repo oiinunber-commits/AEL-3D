@@ -3,7 +3,7 @@ import type { User } from '@supabase/supabase-js';
 import { supabase, supabaseConfigured } from '../lib/supabase';
 import type { CommentRow, Post, Product, Store } from '../lib/types';
 import { brl } from '../lib/types';
-import { IconComment, IconCube, IconHeart, IconPlay, IconShare, IconX } from './icons';
+import { IconBookmark, IconComment, IconCube, IconHeart, IconPlay, IconShare, IconX } from './icons';
 
 interface Props {
   store: Store;
@@ -14,9 +14,11 @@ interface Props {
   onRequireLogin: () => void;
   onOpen3d: (p: Product) => void;
   onAddToCart: (p: Product) => void;
+  favoriteIds: Set<string>;
+  onToggleFavorite: (p: Product) => void;
 }
 
-export default function Feed({ store, posts, products, user, demoMode, onRequireLogin, onOpen3d, onAddToCart }: Props) {
+export default function Feed({ store, posts, products, user, demoMode, onRequireLogin, onOpen3d, onAddToCart, favoriteIds, onToggleFavorite }: Props) {
   const [likeCounts, setLikeCounts] = useState<Record<string, number>>({});
   const [myLikes, setMyLikes] = useState<Set<string>>(new Set());
   const [commentsFor, setCommentsFor] = useState<Post | null>(null);
@@ -198,6 +200,17 @@ export default function Feed({ store, posts, products, user, demoMode, onRequire
                   <span className="bubble"><IconComment /></span>
                   Comentar
                 </button>
+                {product && (
+                  <button
+                    className={favoriteIds.has(product.id) ? 'favorited' : ''}
+                    onClick={() => onToggleFavorite(product)}
+                    aria-label={favoriteIds.has(product.id) ? 'Remover dos favoritos' : 'Salvar nos favoritos'}
+                    aria-pressed={favoriteIds.has(product.id)}
+                  >
+                    <span className="bubble"><IconBookmark filled={favoriteIds.has(product.id)} /></span>
+                    Favorito
+                  </button>
+                )}
                 <button onClick={() => void share(post)} aria-label="Compartilhar">
                   <span className="bubble"><IconShare /></span>
                   Enviar

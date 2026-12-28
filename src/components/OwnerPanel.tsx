@@ -13,7 +13,7 @@ interface Props {
   onClose: () => void;
 }
 
-type Tab = 'pedidos' | 'produtos' | 'feed' | 'fidelidade' | 'qr' | 'loja';
+type Tab = 'resumo' | 'pedidos' | 'produtos' | 'feed' | 'fidelidade' | 'qr' | 'loja';
 
 interface FoundCustomer {
   customer_id: string;
@@ -119,6 +119,12 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
   const [customerCode, setCustomerCode] = useState('');
   const [foundCustomer, setFoundCustomer] = useState<FoundCustomer | null>(null);
 
+  // Resumo honesto: só contagens reais do banco, nenhum número de exemplo.
+  const [metrics, setMetrics] = useState<{
+    views: number; likes: number; comments: number; favorites: number; stamps: number;
+  } | null>(null);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
+
   const loadMyStores = useCallback(async () => {
     if (!supabase) return;
     const { data, error: err } = await supabase
@@ -185,6 +191,46 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
   useEffect(() => {
     if (tab === 'fidelidade') void loadLoyalty();
   }, [tab, loadLoyalty]);
+
+  const loadMetrics = useCallback(async () => {
+    if (!supabase || !store) return;
+    const postIds = posts.map((p) => p.id);
+    const productIds = products.map((p) => p.id);
+    const count = async (q: PromiseLike<{ count: number | null; error: unknown }>) => {
+      const r = await q;
+      return r.error ? null : (r.count ?? 0);
+    };
+    const [views, likes, comments, favorites, stamps] = await Promise.all([
+      count(supabase.from('store_views').select('id', { count: 'exact', head: true }).eq('store_id', store.id)),
+      postIds.length
+        ? count(supabase.from('likes').select('post_id', { count: 'exact', head: true }).in('post_id', postIds))
+        : Promise.resolve(0),
+      postIds.length
+        ? count(supabase.from('comments').select('id', { count: 'exact', head: true }).in('post_id', postIds))
+        : Promise.resolve(0),
+      productIds.length
+        ? count(supabase.from('favorites').select('product_id', { count: 'exact', head: true }).in('product_id', productIds))
+        : Promise.resolve(0),
+      count(supabase.from('loyalty_stamps').select('id', { count: 'exact', head: true }).eq('store_id', store.id)),
+    ]);
+    if ([views, likes, comments, favorites, stamps].some((v) => v === null)) {
+      setMetricsError(
+        'Algum número não carregou. Se o banco acabou de ser criado, rode de novo o ' +
+        'supabase/schema.sql atualizado — ele cria as tabelas de métricas sem apagar nada. ' +
+        'Nenhum número aqui é inventado: sem dado real, mostramos o erro em vez de chutar.',
+      );
+    } else {
+      setMetricsError(null);
+    }
+    setMetrics({
+      views: views ?? 0, likes: likes ?? 0, comments: comments ?? 0,
+      favorites: favorites ?? 0, stamps: stamps ?? 0,
+    });
+  }, [store, posts, products]);
+
+  useEffect(() => {
+    if (tab === 'resumo') void loadMetrics();
+  }, [tab, loadMetrics]);
 
   const flash = (msg: string) => { setMessage(msg); setError(null); };
   const fail = (msg: string) => { setError(msg); setMessage(null); };
@@ -646,9 +692,10 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
       </div>
 
       <div className="panel-tabs">
-        {(['pedidos', 'produtos', 'feed', 'fidelidade', 'qr', 'loja'] as Tab[]).map((t) => (
+        {(['resumo', 'pedidos', 'produtos', 'feed', 'fidelidade', 'qr', 'loja'] as Tab[]).map((t) => (
           <button key={t} className={`chip${tab === t ? ' on' : ''}`} onClick={() => setTab(t)}>
-            {t === 'pedidos' ? `Pedidos${orders.filter((o) => o.status === 'novo').length ? ` (${orders.filter((o) => o.status === 'novo').length})` : ''}`
+            {t === 'resumo' ? 'Resumo'
+              : t === 'pedidos' ? `Pedidos${orders.filter((o) => o.status === 'novo').length ? ` (${orders.filter((o) => o.status === 'novo').length})` : ''}`
               : t === 'produtos' ? 'Produtos'
               : t === 'feed' ? 'Feed de vídeos'
               : t === 'fidelidade' ? 'Fidelidade'
@@ -661,6 +708,43 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
 
       {message && <div className="notice">{message}</div>}
       {error && <div className="notice error">{error}</div>}
+
+      {tab === 'resumo' && (
+        <div style={{ paddingTop: 12 }}>
+          <p className="muted section" style={{ paddingTop: 0, paddingBottom: 0 }}>
+            Números reais da sua loja, direto do banco. Nada de exemplo aqui:
+            se ninguém abriu a loja ainda, o número é zero mesmo.
+            Você abrindo a própria loja não conta como visualização.
+          </p>
+          {metricsError && <div className="notice error">{metricsError}</div>}
+          <div className="metrics-grid">
+            {[
+              { label: 'Aberturas da loja', value: metrics?.views, hint: 'vezes que clientes abriram sua loja' },
+              { label: 'Pedidos recebidos', value: orders.length, hint: 'pedidos de mesa/balcão no sistema' },
+              {
+                label: 'Valor em pedidos',
+                value: brl(orders.filter((o) => o.status !== 'cancelado').reduce((sum, o) => sum + o.total_cents, 0)),
+                hint: 'soma dos pedidos não cancelados',
+              },
+              { label: 'Curtidas nos vídeos', value: metrics?.likes, hint: 'curtidas reais de clientes logados' },
+              { label: 'Comentários', value: metrics?.comments, hint: 'comentários reais nos seus vídeos' },
+              { label: 'Favoritos', value: metrics?.favorites, hint: 'vezes que salvaram seus produtos' },
+              { label: 'Carimbos de fidelidade', value: metrics?.stamps, hint: 'carimbos lançados por você no caixa' },
+            ].map((m) => (
+              <div className="metric-card" key={m.label}>
+                <div className="metric-value">{m.value === undefined ? '…' : m.value}</div>
+                <div className="metric-label">{m.label}</div>
+                <div className="muted">{m.hint}</div>
+              </div>
+            ))}
+          </div>
+          <div className="stack">
+            <button className="btn" onClick={() => { void loadStoreData(); void loadMetrics(); }}>
+              Atualizar números
+            </button>
+          </div>
+        </div>
+      )}
 
       {tab === 'pedidos' && (
         <div style={{ paddingTop: 12 }}>
