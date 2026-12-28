@@ -1,8 +1,9 @@
 # AEL 3D — aplicativo standalone
 
 App completo do AEL 3D, fora de qualquer plataforma fechada, para publicar
-**nas suas contas**: código no seu GitHub, banco e login Google no seu
-Supabase, site na sua Vercel.
+**nas suas contas**: código no seu GitHub (`oiinunber-commits/AEL-3D`), banco e
+login no seu Supabase, site na sua Cloudflare Pages
+(já publicado em https://ael-3d.pages.dev, por enquanto em modo demonstração).
 
 O que o app faz:
 
@@ -12,30 +13,35 @@ O que o app faz:
 - **Produto em 3D na mesa**: câmera traseira em tela cheia, produto pousado,
   arrastar gira 360°, Menor/Maior, acompanhamentos (Coca, suco, batata, sobremesa).
 - **Pedido para a mesa** (identificado pelo número da mesa do QR) e **pedido pelo WhatsApp**.
-- **Login com Google de verdade** (Supabase Auth): dono entra no painel da loja dele;
-  cliente entra para curtir, comentar e se identificar. Navegar e pedir sem login continua possível.
+- **Login com e-mail e senha de verdade** (Supabase Auth): dono cria a conta,
+  entra no painel da loja dele; cliente entra para curtir, comentar e se
+  identificar. Navegar e pedir sem login continua possível. O botão
+  "Continuar com Google" existe como opção secundária, se um dia você ativar.
 - **QR Code dentro do app**: QR da loja e QR de cada mesa, plaquinha pronta para baixar/imprimir.
 - Visual premium escuro/dourado, ícones SVG finos, mobile-first, leve para Android modesto.
 
 > **Regra de ouro:** nunca compartilhe senha, código de verificação ou a chave
 > `service_role` do Supabase com ninguém — nem comigo. Quem tiver isso controla
 > o seu negócio. Ative a verificação em duas etapas (2FA) no Google, GitHub,
-> Supabase e Vercel.
+> Supabase e Cloudflare.
 
 ---
 
 ## Visão geral do caminho
 
 1. Criar o projeto no **Supabase** (banco + login) — grátis para começar.
-2. Ativar o **login Google** (Google Cloud + Supabase).
+2. Conferir o **login por e-mail e senha** no Supabase (já vem ativado) e
+   decidir a confirmação de e-mail.
 3. Rodar o `supabase/schema.sql` (tabelas + segurança).
-4. Subir o código para o **seu GitHub** (repositório privado `ael-3d`).
-5. Importar na **Vercel** e preencher as variáveis.
-6. Ajustar os endereços de retorno do login e testar tudo.
+4. Pegar a **URL + chave anon** do projeto.
+5. Preencher as variáveis na **Cloudflare Pages** e publicar de novo.
+6. Testar tudo no celular.
 
-Sem os passos 1–5, o app abre em **modo demonstração** (loja fictícia,
-avisando na tela). O login **não é simulado**: sem configuração, a tela
-explica o que falta em vez de fingir que logou.
+O código já está no seu GitHub e o site já está na Cloudflare Pages
+(https://ael-3d.pages.dev). Falta ligar o Supabase: sem isso, o app abre em
+**modo demonstração** (loja fictícia, avisando na tela). O login **não é
+simulado**: sem configuração, a tela explica o que falta em vez de fingir
+que logou.
 
 ---
 
@@ -51,39 +57,41 @@ explica o que falta em vez de fingir que logou.
    - **anon / public key** (chave pública; quem protege os dados é a segurança do banco)
    - **Nunca** copie a `service_role` para o app ou para conversa alguma.
 
-## 2. Ativar o login com Google
+## 2. Login com e-mail e senha (caminho principal)
 
-São duas metades que precisam se conhecer: o Google e o Supabase.
+Não precisa de Google: a pessoa cria a conta no próprio app, com e-mail e
+senha, e o Supabase guarda isso com segurança.
 
-### 2a. No Google Cloud
-
-1. Entre em https://console.cloud.google.com com a sua conta Google.
-2. Crie um projeto chamado `AEL 3D`.
-3. Menu **APIs e serviços → Tela de consentimento OAuth**:
-   - Tipo: **Externo**. Nome do app: `AEL 3D`. E-mail de suporte: o seu.
-   - Salve (não precisa preencher tudo; para publicar para qualquer pessoa,
-     depois você clica em "Publicar app" nessa mesma tela).
-4. Menu **APIs e serviços → Credenciais → Criar credenciais → ID do cliente OAuth**:
-   - Tipo de aplicativo: **Aplicativo da Web**. Nome: `AEL 3D`.
-   - **Origens JavaScript autorizadas**: adicione
-     - `http://localhost:5173` (teste no computador)
-     - o endereço final do app, quando existir (ex.: `https://ael-3d.vercel.app`)
-   - **URIs de redirecionamento autorizados**: adicione o endereço de retorno do Supabase:
-     - `https://SEU-PROJETO.supabase.co/auth/v1/callback`
-     (troque `SEU-PROJETO` pelo código do seu Project URL do passo 1)
-5. Clique em criar e guarde o **Client ID** e o **Client Secret** (segredo: não compartilhe).
-
-### 2b. No Supabase
-
-1. No projeto, vá em **Authentication → Providers → Google**.
-2. Ative (**Enable**) e cole o **Client ID** e o **Client Secret** do passo 2a.
-3. Salve.
+1. No projeto do Supabase, vá em **Authentication → Providers → Email**.
+2. Confira se está **ativado** (Enabled). Normalmente já vem ativado.
+3. **Confirmação de e-mail** (opção **Confirm email** nessa mesma tela):
+   - **Ativada** (padrão): ao criar a conta, a pessoa recebe um link no
+     e-mail e precisa tocar nele antes de entrar. É o certo para valer,
+     porque prova que o e-mail é dela. O app avisa isso na tela.
+   - **Desativada**: a conta já entra direto, sem confirmar. Útil **só para
+     testar** no começo, para não travar no seu próprio teste. Antes de
+     vender para comerciantes, volte aqui e **ative** de novo.
 4. Vá em **Authentication → URL Configuration**:
-   - **Site URL**: o endereço final do app (ex.: `https://ael-3d.vercel.app`).
-     Enquanto testa local, pode ser `http://localhost:5173`.
-   - **Redirect URLs**: adicione as duas linhas:
-     - `http://localhost:5173/**`
-     - `https://SEU-APP.vercel.app/**` (e depois o seu domínio, se comprar um)
+   - **Site URL**: `https://ael-3d.pages.dev`
+   - **Redirect URLs**: adicione as linhas:
+     - `https://ael-3d.pages.dev/**`
+     - `http://localhost:5173/**` (só se for testar no computador)
+
+É esse endereço que o link de confirmação de e-mail usa para voltar ao app.
+
+### Google (opcional, pode pular)
+
+O botão "Continuar com Google" continua no app como opção secundária, mas
+**só funciona se você configurar** — sem configurar, ele mostra erro e o
+caminho que vale é o e-mail/senha. Se um dia quiser ativar:
+
+1. Em https://console.cloud.google.com, crie um projeto `AEL 3D`, configure
+   a tela de consentimento OAuth (Externo, nome `AEL 3D`) e crie um
+   **ID do cliente OAuth** do tipo Aplicativo da Web, com:
+   - Origens JavaScript autorizadas: `https://ael-3d.pages.dev`
+   - URIs de redirecionamento: `https://SEU-PROJETO.supabase.co/auth/v1/callback`
+2. No Supabase, **Authentication → Providers → Google**: ative e cole o
+   Client ID e o Client Secret. Guarde o segredo, não compartilhe.
 
 ## 3. Criar as tabelas e a segurança
 
@@ -94,61 +102,68 @@ São duas metades que precisam se conhecer: o Google e o Supabase.
    curtidas, comentários, pedidos, itens, escaneamentos 3D, o bucket de
    arquivos `media` e **todas as regras de segurança (Row Level Security)**:
    - catálogo/feed são leitura pública;
-   - só o dono autenticado escreve na própria loja — pessoa aleatória logada
-     no Google **não** entra no painel de loja alheia;
+   - só o dono autenticado escreve na própria loja — pessoa aleatória com
+     conta **não** entra no painel de loja alheia;
    - cliente curte/comenta só como ele mesmo;
    - pedido de mesa pode ser feito sem login, mas o **preço é calculado no
      servidor** a partir do catálogo, e ninguém lê pedido alheio.
 
-## 4. Subir o código para o seu GitHub
+## 4. Código no seu GitHub (já feito)
 
-Seu usuário: **oiinunber-commits**.
+Seu usuário: **oiinunber-commits** · repositório: `oiinunber-commits/AEL-3D`.
 
-1. Entre em https://github.com e crie um repositório **privado** chamado `ael-3d`
-   (sem README, sem .gitignore — já existem aqui).
-2. Na pasta deste projeto, no computador:
+O código já está lá. Duas coisas para conferir quando puder:
 
-```bash
-git remote add origin https://github.com/oiinunber-commits/ael-3d.git
-git branch -M main
-git push -u origin main
-```
+- O repositório foi criado **público**. Para deixar privado: abra o
+  repositório → **Settings** → role até **Danger Zone** →
+  **Change visibility** → **Make private**. (A Cloudflare continua
+  conseguindo publicar, porque o acesso dela é autorizado na sua conta.)
+- Cada vez que o código novo for enviado para a branch `main`, a Cloudflare
+  Pages publica o site de novo sozinha.
 
-O GitHub vai pedir login no navegador — faça você mesmo, sem passar senha para ninguém.
+## 5. Ligar o Supabase na Cloudflare Pages
 
-## 5. Publicar na Vercel
+O site já está publicado em https://ael-3d.pages.dev. Agora é só entregar
+para ele o endereço e a chave do seu Supabase:
 
-1. Entre em https://vercel.com (pode entrar com o GitHub).
-2. **Add New → Project** e importe o repositório `ael-3d`.
-3. Framework: a Vercel detecta **Vite** sozinha. Não mude build/output.
-4. Em **Environment Variables**, adicione:
-   - `VITE_SUPABASE_URL` = Project URL do passo 1
-   - `VITE_SUPABASE_ANON_KEY` = chave anon/public do passo 1
-   - `VITE_PUBLIC_URL` = endereço final do app, sem barra no final
-     (ex.: `https://ael-3d.vercel.app`; é o endereço que vai dentro dos QR Codes)
-5. Clique em **Deploy**. No fim, a Vercel mostra o endereço do app.
-6. Volte e confira os endereços de retorno com o endereço real:
-   - Google Cloud (passo 2a): origem JavaScript com o endereço da Vercel.
-   - Supabase (passo 2b): Site URL e Redirect URLs com o endereço da Vercel.
-   - Se o endereço final for diferente do que você colocou em `VITE_PUBLIC_URL`,
-     corrija a variável na Vercel e faça **Redeploy** antes de imprimir QR Code.
+1. No Supabase, **Project Settings → API**: copie a **Project URL** e a
+   **anon / public key** (passo 1). Nunca a `service_role`.
+2. Entre em https://dash.cloudflare.com → **Workers & Pages** → projeto
+   **ael-3d** → **Settings** → **Environment variables**.
+3. Adicione as três variáveis (ambiente **Production**):
+   - `VITE_SUPABASE_URL` = Project URL do Supabase
+     (ex.: `https://abcdefgh.supabase.co`)
+   - `VITE_SUPABASE_ANON_KEY` = chave anon/public do Supabase
+   - `VITE_PUBLIC_URL` = `https://ael-3d.pages.dev`
+     (sem barra no final; é o endereço que vai dentro dos QR Codes)
+4. Salve e publique de novo para as variáveis valerem: aba **Deployments** →
+   no deploy mais recente, menu **⋯** → **Retry deployment**
+   (ou envie qualquer mudança pequena para o GitHub, que ela republica).
+5. Abra https://ael-3d.pages.dev: o aviso de **modo demonstração** tem que
+   sumir. Se continuar, confira se digitou os nomes das variáveis exatamente
+   como acima e se republicou depois de salvar.
 
 > Domínio próprio (ex.: `ael3d.com.br`) é opcional e pago. Quando comprar,
-> adicione em Vercel → Settings → Domains, atualize `VITE_PUBLIC_URL`,
-> Google Cloud e Supabase com o novo endereço, e gere os QR Codes de novo.
+> adicione em Cloudflare Pages → Custom domains, atualize `VITE_PUBLIC_URL`
+> e os endereços no Supabase (passo 2), e gere os QR Codes de novo.
 
 ## 6. Testar de verdade (antes de mostrar para dono de comércio)
 
 1. Abra o endereço do app no seu celular. Deve abrir direto na loja/demonstração,
    **sem** o aviso de modo demonstração depois de configurado.
-2. **Login do dono:** toque em "Sou o dono" → "Continuar com Google" → crie sua loja
+2. **Conta do dono:** toque em "Sou o dono" → **Criar conta** → seu nome,
+   e-mail e uma senha (mínimo 6 caracteres; use uma senha só deste app).
+   Se a confirmação de e-mail estiver ativada, toque no link que chegar no
+   seu e-mail e depois entre em **Já tenho conta**. Aí crie sua loja
    (nome, link, segmento, WhatsApp).
 3. No painel: adicione produtos com foto e preço; poste um vídeo real no feed.
 4. **QR Code:** aba QR Code → Mesa 4 → "Testar este QR". Deve abrir a loja com o
    selo **Mesa 4**. Faça um pedido para a mesa e confira no painel:
    "Mesa 4 · novo", com itens e total certos.
-5. **Login do cliente:** em outro navegador/conta, entre com o Google, curta e
-   comente no feed. Confirme que essa conta **não** abre o painel da sua loja.
+5. **Conta do cliente:** em outro navegador, crie outra conta com outro
+   e-mail, curta e comente no feed. Confirme que essa conta **não** abre o
+   painel da sua loja. Teste também errar a senha de propósito: a tela tem
+   que avisar sem travar.
 6. **Câmera/3D:** aba 3D → "Abrir câmera e colocar na mesa" → Permitir.
    O produto deve pousar na mesa, girar com o dedo e aceitar acompanhamentos.
 7. Só depois disso imprima plaquinhas e mostre para comerciantes.
@@ -186,7 +201,7 @@ Já no código/banco:
 
 Depende de você:
 
-- 2FA nas contas Google/GitHub/Supabase/Vercel e senhas diferentes em cada uma.
+- 2FA nas contas GitHub/Supabase/Cloudflare e senhas diferentes em cada uma.
 - Nunca compartilhar senha, código ou `service_role`.
 - Backup: o Supabase faz backup do banco nos planos pagos; no gratuito, exporte
   de vez em quando (Database → Backups / ou copie os dados importantes).
@@ -208,11 +223,12 @@ src/
     CameraTable.tsx        câmera em tela cheia com o produto na mesa
     OwnerPanel.tsx         painel do dono (pedidos, produtos, feed, QR, loja)
   lib/
-    supabase.ts            cliente Supabase + login Google (sem botão falso)
+    supabase.ts            cliente Supabase + login e-mail/senha (Google opcional)
     demo.ts                loja de demonstração local (rotulada na tela)
     types.ts               tipos, preços em centavos, links/QR
 supabase/schema.sql        tabelas + RLS + função de pedido + storage
 ```
 
-Stack: Vite + React + TypeScript, Supabase (Auth Google + Postgres + Storage),
-deploy na Vercel. Preços sempre em centavos no banco para não dar erro de arredondamento.
+Stack: Vite + React + TypeScript, Supabase (Auth e-mail/senha + Postgres +
+Storage), deploy na Cloudflare Pages a partir do GitHub. Preços sempre em
+centavos no banco para não dar erro de arredondamento.

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
-import { signInWithGoogle, signOut, supabase, supabaseConfigured, userAvatar, userDisplayName } from './lib/supabase';
+import { signInWithEmail, signInWithGoogle, signOut, signUpWithEmail, supabase, supabaseConfigured, userAvatar, userDisplayName } from './lib/supabase';
 import { demoPosts, demoProducts, demoStore, DEMO_MODEL_CREDIT } from './lib/demo';
 import type { CartItem, Post, Product, Store } from './lib/types';
 import { brl, SEGMENT_LABELS } from './lib/types';
@@ -40,13 +40,19 @@ export default function App() {
   const [camera, setCamera] = useState<{ stream: Promise<MediaStream> } | null>(null);
   const [loginSheet, setLoginSheet] = useState<null | 'cliente' | 'dono'>(null);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginMode, setLoginMode] = useState<'entrar' | 'criar'>('entrar');
+  const [loginName, setLoginName] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginSuccess, setLoginSuccess] = useState<string | null>(null);
   const [customerName, setCustomerName] = useState('');
   const [tableNumber, setTableNumber] = useState<number | null>(mesaParam);
   const [orderMessage, setOrderMessage] = useState<string | null>(null);
   const [sendingOrder, setSendingOrder] = useState(false);
   const [allStores, setAllStores] = useState<Store[]>([]);
 
-  // Sessão Google (Supabase Auth)
+  // Sessão do Supabase Auth (e-mail/senha ou Google)
   useEffect(() => {
     if (!supabase) return;
     supabase.auth.getSession().then(({ data }) => {
@@ -83,7 +89,7 @@ export default function App() {
         setProducts(demoProducts);
         setPosts(demoPosts);
         setDemoMode(true);
-        setLoadError('Nenhuma loja criada ainda neste banco. Mostrando a loja de demonstração — entre com o Google e crie a sua no painel do dono.');
+        setLoadError('Nenhuma loja criada ainda neste banco. Mostrando a loja de demonstração — crie sua conta com e-mail e senha e monte a sua loja no painel do dono.');
       }
       return;
     }
@@ -154,7 +160,52 @@ export default function App() {
 
   const requireLogin = (who: 'cliente' | 'dono' = 'cliente') => {
     setLoginError(null);
+    setLoginSuccess(null);
+    setLoginPassword('');
     setLoginSheet(who);
+  };
+
+  const switchLoginMode = (mode: 'entrar' | 'criar') => {
+    setLoginMode(mode);
+    setLoginError(null);
+    setLoginSuccess(null);
+  };
+
+  // Login principal: e-mail e senha no Supabase Auth.
+  const doEmailLogin = async () => {
+    const email = loginEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setLoginError('Digite um e-mail válido (ex.: nome@email.com).');
+      return;
+    }
+    if (loginPassword.length < 6) {
+      setLoginError('A senha precisa ter pelo menos 6 caracteres.');
+      return;
+    }
+    setLoginBusy(true);
+    setLoginError(null);
+    setLoginSuccess(null);
+    const result = loginMode === 'criar'
+      ? await signUpWithEmail(email, loginPassword, loginName)
+      : await signInWithEmail(email, loginPassword);
+    setLoginBusy(false);
+    if (result.error) {
+      setLoginError(result.error);
+      return;
+    }
+    setLoginPassword('');
+    if (result.needsEmailConfirmation) {
+      setLoginMode('entrar');
+      setLoginSuccess(
+        'Conta criada! Enviamos um link de confirmação para o seu e-mail. ' +
+        'Abra a caixa de entrada (e o spam), toque no link e depois entre aqui com e-mail e senha.',
+      );
+      return;
+    }
+    // Sessão ativa: o listener de auth atualiza o usuário.
+    const wasOwner = loginSheet === 'dono';
+    setLoginSheet(null);
+    if (wasOwner) setView('painel');
   };
 
   const doGoogleLogin = async () => {
@@ -269,7 +320,7 @@ export default function App() {
         ) : (
           <>
             <button className="btn small" onClick={() => requireLogin('cliente')}>
-              <IconGoogle size={16} /> Entrar
+              Entrar
             </button>
             <button className="btn small ghost" onClick={openOwnerPanel}>Sou o dono</button>
           </>
@@ -278,8 +329,8 @@ export default function App() {
 
       {!supabaseConfigured && (
         <div className="notice">
-          <strong>Modo demonstração.</strong> O login Google ainda não está configurado
-          neste endereço: falta criar o projeto no Supabase, ativar o Google e preencher
+          <strong>Modo demonstração.</strong> O login com e-mail e senha ainda não está
+          configurado neste endereço: falta criar o projeto no Supabase e preencher
           as variáveis (passo a passo no README). Nada aqui é login simulado.
         </div>
       )}
@@ -473,8 +524,8 @@ export default function App() {
                     <p className="muted">WhatsApp da loja ainda não cadastrado no painel do dono.</p>
                   )}
                   {!user && supabaseConfigured && (
-                    <button className="btn google" onClick={() => requireLogin('cliente')}>
-                      <IconGoogle /> Entrar com Google (opcional)
+                    <button className="btn" onClick={() => requireLogin('cliente')}>
+                      Entrar com e-mail e senha (opcional)
                     </button>
                   )}
                 </div>
@@ -528,11 +579,86 @@ export default function App() {
               <>
                 <p className="muted">
                   {loginSheet === 'dono'
-                    ? 'Entre com a conta Google da sua loja. O painel só abre para o dono da loja: outra pessoa logada no Google não entra no seu painel.'
-                    : 'Entre com o Google para curtir, comentar e se identificar no pedido. Navegar e pedir sem login continua possível.'}
+                    ? 'Entre com o e-mail e a senha da sua loja. O painel só abre para o dono da loja: outra pessoa com conta não entra no seu painel.'
+                    : 'Entre com e-mail e senha para curtir, comentar e se identificar no pedido. Navegar e pedir sem login continua possível.'}
                 </p>
+                <div className="chips" style={{ padding: '6px 0 2px' }} role="tablist" aria-label="Entrar ou criar conta">
+                  <button
+                    className={`chip${loginMode === 'entrar' ? ' on' : ''}`}
+                    onClick={() => switchLoginMode('entrar')}
+                    disabled={loginBusy}
+                  >
+                    Já tenho conta
+                  </button>
+                  <button
+                    className={`chip${loginMode === 'criar' ? ' on' : ''}`}
+                    onClick={() => switchLoginMode('criar')}
+                    disabled={loginBusy}
+                  >
+                    Criar conta
+                  </button>
+                </div>
                 {loginError && <div className="notice error" style={{ margin: '10px 0' }}>{loginError}</div>}
-                <button className="btn google" style={{ width: '100%', marginTop: 14, padding: 14 }} onClick={() => void doGoogleLogin()}>
+                {loginSuccess && <div className="notice" style={{ margin: '10px 0' }}>{loginSuccess}</div>}
+                <form
+                  onSubmit={(e) => { e.preventDefault(); void doEmailLogin(); }}
+                >
+                  {loginMode === 'criar' && (
+                    <>
+                      <label htmlFor="login-name">Seu nome (opcional)</label>
+                      <input
+                        id="login-name"
+                        value={loginName}
+                        onChange={(e) => setLoginName(e.target.value)}
+                        placeholder="Como te chamamos?"
+                        autoComplete="name"
+                        maxLength={80}
+                        disabled={loginBusy}
+                      />
+                    </>
+                  )}
+                  <label htmlFor="login-email">E-mail</label>
+                  <input
+                    id="login-email"
+                    type="email"
+                    value={loginEmail}
+                    onChange={(e) => setLoginEmail(e.target.value)}
+                    placeholder="nome@email.com"
+                    autoComplete="email"
+                    inputMode="email"
+                    required
+                    disabled={loginBusy}
+                  />
+                  <label htmlFor="login-password">Senha</label>
+                  <input
+                    id="login-password"
+                    type="password"
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    placeholder={loginMode === 'criar' ? 'Crie uma senha (mín. 6 caracteres)' : 'Sua senha'}
+                    autoComplete={loginMode === 'criar' ? 'new-password' : 'current-password'}
+                    minLength={6}
+                    required
+                    disabled={loginBusy}
+                  />
+                  <button
+                    type="submit"
+                    className="btn primary"
+                    style={{ width: '100%', marginTop: 16, padding: 14 }}
+                    disabled={loginBusy}
+                  >
+                    {loginBusy
+                      ? (loginMode === 'criar' ? 'Criando sua conta…' : 'Entrando…')
+                      : (loginMode === 'criar' ? 'Criar conta' : 'Entrar')}
+                  </button>
+                </form>
+                <p className="muted" style={{ textAlign: 'center', margin: '14px 0 0' }}>ou</p>
+                <button
+                  className="btn google"
+                  style={{ width: '100%', marginTop: 10, padding: 14 }}
+                  onClick={() => void doGoogleLogin()}
+                  disabled={loginBusy}
+                >
                   <IconGoogle /> Continuar com Google
                 </button>
                 {!authReady && <p className="muted">Verificando sessão…</p>}
@@ -540,10 +666,12 @@ export default function App() {
             ) : (
               <>
                 <p className="muted">
-                  O login com Google é de verdade neste código, mas ainda falta configurar
-                  as contas: criar o projeto no Supabase, ativar o provedor Google e
-                  preencher as variáveis de ambiente. O passo a passo completo está no
-                  README do projeto. Sem isso, nenhum botão aqui finge que logou.
+                  O login com e-mail e senha é de verdade neste código, mas ainda falta
+                  configurar as contas: criar o projeto no Supabase, rodar o
+                  supabase/schema.sql e preencher as variáveis de ambiente
+                  (VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY). O passo a passo completo
+                  está no README do projeto. Sem isso, nenhum botão aqui finge que logou —
+                  você está no modo demonstração.
                 </p>
                 {loginError && <div className="notice error" style={{ margin: '10px 0' }}>{loginError}</div>}
               </>

@@ -244,8 +244,8 @@ export default function Feed({ store, posts, products, user, demoMode, onRequire
                 </button>
               </div>
             ) : (
-              <button className="btn google" style={{ width: '100%', marginTop: 14 }} onClick={onRequireLogin}>
-                Entrar com Google para comentar
+              <button className="btn primary" style={{ width: '100%', marginTop: 14 }} onClick={onRequireLogin}>
+                Entrar para comentar
               </button>
             )}
           </div>

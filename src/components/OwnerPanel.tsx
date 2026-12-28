@@ -266,8 +266,8 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
       <div className="section">
         <h2><IconStore /> Criar minha loja</h2>
         <p className="muted">
-          Você entrou com o Google. Crie a loja vinculada à sua conta: só você,
-          dono dela, abre este painel. Outra pessoa logada no Google não entra aqui.
+          Você entrou na sua conta. Crie a loja vinculada a ela: só você,
+          dono dela, abre este painel. Outra pessoa com conta não entra aqui.
         </p>
         {error && <div className="notice error">{error}</div>}
         <div className="form-card" style={{ margin: '14px 0' }}>
