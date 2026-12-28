@@ -10,9 +10,12 @@ import type { Post, Product, Store } from './types';
  * O arquivo fica em public/models/ e é servido pela própria origem do site:
  * o CDN da Mint não manda cabeçalho CORS e o navegador bloqueava o GLB
  * cross-origin (a câmera abria, mas o lanche 3D nunca aparecia).
- * Cada loja troca pelo GLB escaneado do produto real dela (campo model_url).
+ * A textura foi tratada (menos saturação/neon) para não parecer plástico —
+ * a licença CC0 permite modificar. Cada loja troca pelo GLB escaneado do
+ * produto real dela (campo model_url).
  */
-export const DEMO_MODEL_URL = '/models/classic-cheeseburger.glb';
+// BASE_URL acompanha o subcaminho da hospedagem (ex.: /AEL-3D/ no GitHub Pages).
+export const DEMO_MODEL_URL = `${import.meta.env.BASE_URL}models/classic-cheeseburger.glb`;
 export const DEMO_MODEL_CREDIT = 'Modelo de demonstração: Mint (CC0)';
 
 export const demoStore: Store = {

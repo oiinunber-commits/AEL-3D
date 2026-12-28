@@ -152,7 +152,9 @@ export function brl(cents: number): string {
 export function publicBaseUrl(): string {
   const configured = import.meta.env.VITE_PUBLIC_URL?.trim();
   if (configured) return configured.replace(/\/$/, '');
-  return window.location.origin;
+  // Sem VITE_PUBLIC_URL, usa o endereço atual INCLUINDO o subcaminho
+  // (ex.: /AEL-3D no GitHub Pages), senão o QR apontaria para a raiz errada.
+  return `${window.location.origin}${import.meta.env.BASE_URL}`.replace(/\/$/, '');
 }
 
 export function storeLink(slug: string, table?: number | null): string {

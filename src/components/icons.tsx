@@ -70,3 +70,6 @@ export const IconGoogle = ({ size = 18 }: P) => (
     <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9Z" />
   </svg>
 );
+export const IconDownload = ({ size = 18 }: P) => (
+  <svg {...base(size)}><path d="M12 4v10m0 0 4-4m-4 4-4-4" /><path d="M5 19h14" /></svg>
+);

@@ -69,7 +69,15 @@ export default function SceneCanvas({ product, sides, scale, transparent, spin =
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.05;
+      renderer.toneMappingExposure = 1.0;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      // O canvas precisa ocupar exatamente o contêiner: sem isto ele é
+      // exibido no tamanho do buffer (pixelRatio x maior) e o produto
+      // aparece gigante e cortado na tela do celular.
+      renderer.domElement.style.width = '100%';
+      renderer.domElement.style.height = '100%';
+      renderer.domElement.style.display = 'block';
       host.appendChild(renderer.domElement);
 
       // Largura do produto em unidades da cena (1 unidade = 10 cm).
@@ -77,20 +85,56 @@ export default function SceneCanvas({ product, sides, scale, transparent, spin =
       const halfWidth = productWidth / 2;
 
       const scene = new THREE.Scene();
-      const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 50);
-      // Câmera recua para produto grande (pizza) sem mudar a escala relativa:
-      // produto e lata encolhem juntos no enquadramento, proporção mantida.
-      const camDist = Math.min(9, Math.max(4.6, 2.6 + productWidth * 1.35));
-      camera.position.set(0, camDist * 0.38, camDist);
-      camera.lookAt(0, Math.min(0.9, productWidth * 0.28), 0);
+      // Ambiente de estúdio (reflexos suaves no pão/queijo/lata) sem lavar
+      // a textura: intensidade baixa, a luz principal continua sendo a key.
+      try {
+        const { RoomEnvironment } = await import('three/examples/jsm/environments/RoomEnvironment.js');
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        scene.environmentIntensity = 0.5;
+        pmrem.dispose();
+      } catch { /* sem ambiente, as luzes abaixo seguram a cena */ }
+      const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 60);
+      // Enquadramento de publicidade: câmera baixa, produto com respiro
+      // (bem menos da tela), pousado na parte de baixo do quadro como numa
+      // mesa. A distância é recalculada no resize conforme a proporção da
+      // tela — em celular em pé, recua mais para caber produto + respiro.
+      const frameCamera = () => {
+        const aspect = camera.aspect || 0.5;
+        const halfFovTan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+        const fitWidth = (productWidth * 1.12) / (halfFovTan * aspect);
+        const fitHeight = (productWidth * 0.95) / halfFovTan;
+        const dist = Math.min(16, Math.max(5.2, fitWidth, fitHeight));
+        camera.position.set(0, dist * 0.34, dist);
+        camera.lookAt(0, productWidth * 0.46, 0);
+      };
 
-      scene.add(new THREE.HemisphereLight(0xfff3dd, 0x2a2118, 1.15));
-      const key = new THREE.DirectionalLight(0xffe9c4, 2.2);
+      scene.add(new THREE.HemisphereLight(0xfff3dd, 0x2a2118, 0.35));
+      const key = new THREE.DirectionalLight(0xffe2b8, 2.6);
       key.position.set(2.5, 4.5, 3);
+      key.castShadow = true;
+      key.shadow.mapSize.set(1024, 1024);
+      key.shadow.camera.left = -3; key.shadow.camera.right = 3;
+      key.shadow.camera.top = 3; key.shadow.camera.bottom = -3;
+      key.shadow.camera.near = 1; key.shadow.camera.far = 12;
+      key.shadow.bias = -0.0004;
+      key.shadow.radius = 6;
       scene.add(key);
-      const fill = new THREE.DirectionalLight(0xdfe8ff, 0.55);
+      const fill = new THREE.DirectionalLight(0xdfe8ff, 0.4);
       fill.position.set(-3, 2, -2);
       scene.add(fill);
+      const rim = new THREE.DirectionalLight(0xffffff, 0.7);
+      rim.position.set(-1.5, 3, -3.5);
+      scene.add(rim);
+      // Chão invisível que só recebe a sombra real da luz principal.
+      const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(14, 14),
+        new THREE.ShadowMaterial({ opacity: 0.32 }),
+      );
+      ground.rotation.x = -Math.PI / 2;
+      ground.position.y = 0.001;
+      ground.receiveShadow = true;
+      scene.add(ground);
 
       const group = new THREE.Group();
       scene.add(group);
@@ -100,8 +144,8 @@ export default function SceneCanvas({ product, sides, scale, transparent, spin =
       shadowCanvas.width = shadowCanvas.height = 128;
       const sctx = shadowCanvas.getContext('2d')!;
       const grad = sctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-      grad.addColorStop(0, 'rgba(0,0,0,0.42)');
-      grad.addColorStop(0.65, 'rgba(0,0,0,0.18)');
+      grad.addColorStop(0, 'rgba(0,0,0,0.58)');
+      grad.addColorStop(0.6, 'rgba(0,0,0,0.3)');
       grad.addColorStop(1, 'rgba(0,0,0,0)');
       sctx.fillStyle = grad;
       sctx.fillRect(0, 0, 128, 128);
@@ -115,7 +159,7 @@ export default function SceneCanvas({ product, sides, scale, transparent, spin =
         m.position.set(x, 0.005, z);
         return m;
       };
-      const mainShadow = makeShadow(productWidth * 1.3, productWidth * 0.75, 0, 0);
+      const mainShadow = makeShadow(productWidth * 1.22, productWidth * 0.66, 0, productWidth * 0.05);
       scene.add(mainShadow);
 
       // ---- Acompanhamentos procedurais, escala coerente com o lanche ----
@@ -165,6 +209,7 @@ export default function SceneCanvas({ product, sides, scale, transparent, spin =
           g.add(bowl, scoop);
           g.position.set(halfWidth + 0.6, 0, 0.85);
         }
+        g.traverse((o) => { if ((o as InstanceType<typeof THREE.Mesh>).isMesh) o.castShadow = true; });
         return g;
       };
       const sideGroups = new Map<SideKey, InstanceType<typeof THREE.Group>>();
@@ -210,6 +255,21 @@ export default function SceneCanvas({ product, sides, scale, transparent, spin =
               window.clearTimeout(timeout);
               if (disposed) return;
               const model = gltf.scene;
+              const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+              model.traverse((o) => {
+                const mesh = o as InstanceType<typeof THREE.Mesh>;
+                if (!mesh.isMesh) return;
+                mesh.castShadow = true;
+                const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+                mats.forEach((m) => {
+                  const std = m as InstanceType<typeof THREE.MeshStandardMaterial>;
+                  if (std.map) { std.map.colorSpace = THREE.SRGBColorSpace; std.map.anisotropy = maxAniso; }
+                  if (std.normalMap) std.normalMap.anisotropy = maxAniso;
+                  // Comida não é metal: metalness alto = cara de plástico.
+                  if (typeof std.metalness === 'number') std.metalness = Math.min(std.metalness, 0.05);
+                  if (typeof std.envMapIntensity === 'number') std.envMapIntensity = 0.75;
+                });
+              });
               const box = new THREE.Box3().setFromObject(model);
               const size = box.getSize(new THREE.Vector3());
               const center = box.getCenter(new THREE.Vector3());
@@ -219,7 +279,7 @@ export default function SceneCanvas({ product, sides, scale, transparent, spin =
               model.position.set(-center.x * s, -box.min.y * s, -center.z * s);
               const holder = new THREE.Group();
               holder.add(model);
-              holder.position.y = 1.15; // cai e pousa
+              holder.position.y = 0.65; // cai de perto e pousa, sem flutuar
               group.add(holder);
               modelHolder = holder;
               modelReady = true;
@@ -236,8 +296,8 @@ export default function SceneCanvas({ product, sides, scale, transparent, spin =
       }
 
       // ---- Interação: arrastar gira 360° com inércia; pinça aproxima/afasta ----
-      let rotY = -0.35;
-      let rotX = 0;
+      let rotY = -0.55; // abre em 3/4, ângulo de publicidade
+      let rotX = 0.05;
       let velY = 0;
       let dragging = false;
       let lastX = 0;
@@ -323,6 +383,7 @@ export default function SceneCanvas({ product, sides, scale, transparent, spin =
         renderer.setSize(w, h, false);
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
+        frameCamera();
       };
       resize();
       const ro = new ResizeObserver(resize);
@@ -355,7 +416,7 @@ export default function SceneCanvas({ product, sides, scale, transparent, spin =
           const t = Math.min(1, (performance.now() - dropStart) / 650);
           const ease = 1 - Math.pow(1 - t, 3);
           const bounce = t > 0.82 ? Math.sin((t - 0.82) / 0.18 * Math.PI) * 0.035 : 0;
-          modelHolder.position.y = 1.15 * (1 - ease) + bounce;
+          modelHolder.position.y = 0.65 * (1 - ease) + bounce;
           const shScale = 0.75 + 0.25 * ease;
           mainShadow.material && ((mainShadow.material as InstanceType<typeof THREE.MeshBasicMaterial>).opacity = 0.55 + 0.45 * ease);
           mainShadow.scale.set(cur * shScale, cur * shScale, 1);

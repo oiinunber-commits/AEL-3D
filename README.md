@@ -2,8 +2,8 @@
 
 App completo do AEL 3D, fora de qualquer plataforma fechada, para publicar
 **nas suas contas**: código no seu GitHub (`oiinunber-commits/AEL-3D`), banco e
-login no seu Supabase, site na sua Cloudflare Pages
-(já publicado em https://ael-3d.pages.dev, por enquanto em modo demonstração).
+login no seu Supabase, site hospedado no **GitHub Pages**
+(https://oiinunber-commits.github.io/AEL-3D/, por enquanto em modo demonstração).
 
 O que o app faz:
 
@@ -33,11 +33,15 @@ O que o app faz:
   prêmio que o dono escolhe. Quem lança o carimbo é o dono/caixa, pelo código
   que o cliente mostra — cliente não consegue se dar carimbo sozinho.
 - Visual premium escuro/dourado, ícones SVG finos, mobile-first, leve para Android modesto.
+- **Instalável como aplicativo (PWA)**: no celular, o botão **Instalar app**
+  (topo da tela) coloca o AEL 3D na tela inicial com ícone próprio, abrindo
+  em tela cheia igual a um app da loja. Se o botão só mostrar a instrução,
+  é pelo menu **⋮** do Chrome → **Instalar app**. Não precisa de Play Store.
 
 > **Regra de ouro:** nunca compartilhe senha, código de verificação ou a chave
 > `service_role` do Supabase com ninguém — nem comigo. Quem tiver isso controla
 > o seu negócio. Ative a verificação em duas etapas (2FA) no Google, GitHub,
-> Supabase e Cloudflare.
+> Supabase.
 
 ---
 
@@ -48,11 +52,13 @@ O que o app faz:
    decidir a confirmação de e-mail.
 3. Rodar o `supabase/schema.sql` (tabelas + segurança).
 4. Pegar a **URL + chave anon** do projeto.
-5. Preencher as variáveis na **Cloudflare Pages** e publicar de novo.
+5. Cadastrar as variáveis no **GitHub Actions** e publicar de novo (passo 5).
 6. Testar tudo no celular.
 
-O código já está no seu GitHub e o site já está na Cloudflare Pages
-(https://ael-3d.pages.dev). Falta ligar o Supabase: sem isso, o app abre em
+O código e o site ficam no seu GitHub: cada envio para a branch `main`
+publica o site sozinho no GitHub Pages
+(https://oiinunber-commits.github.io/AEL-3D/). Falta ligar o Supabase: sem
+isso, o app abre em
 **modo demonstração** (loja fictícia, avisando na tela). O login **não é
 simulado**: sem configuração, a tela explica o que falta em vez de fingir
 que logou.
@@ -86,9 +92,9 @@ senha, e o Supabase guarda isso com segurança.
      testar** no começo, para não travar no seu próprio teste. Antes de
      vender para comerciantes, volte aqui e **ative** de novo.
 4. Vá em **Authentication → URL Configuration**:
-   - **Site URL**: `https://ael-3d.pages.dev`
+   - **Site URL**: `https://oiinunber-commits.github.io/AEL-3D/`
    - **Redirect URLs**: adicione as linhas:
-     - `https://ael-3d.pages.dev/**`
+     - `https://oiinunber-commits.github.io/AEL-3D/**`
      - `http://localhost:5173/**` (só se for testar no computador)
 
 É esse endereço que o link de confirmação de e-mail usa para voltar ao app.
@@ -102,7 +108,7 @@ caminho que vale é o e-mail/senha. Se um dia quiser ativar:
 1. Em https://console.cloud.google.com, crie um projeto `AEL 3D`, configure
    a tela de consentimento OAuth (Externo, nome `AEL 3D`) e crie um
    **ID do cliente OAuth** do tipo Aplicativo da Web, com:
-   - Origens JavaScript autorizadas: `https://ael-3d.pages.dev`
+   - Origens JavaScript autorizadas: `https://oiinunber-commits.github.io`
    - URIs de redirecionamento: `https://SEU-PROJETO.supabase.co/auth/v1/callback`
 2. No Supabase, **Authentication → Providers → Google**: ative e cole o
    Client ID e o Client Secret. Guarde o segredo, não compartilhe.
@@ -133,40 +139,60 @@ caminho que vale é o e-mail/senha. Se um dia quiser ativar:
 
 Seu usuário: **oiinunber-commits** · repositório: `oiinunber-commits/AEL-3D`.
 
-O código já está lá. Duas coisas para conferir quando puder:
+O código já está lá, e é ele que vira o site:
 
-- O repositório foi criado **público**. Para deixar privado: abra o
-  repositório → **Settings** → role até **Danger Zone** →
-  **Change visibility** → **Make private**. (A Cloudflare continua
-  conseguindo publicar, porque o acesso dela é autorizado na sua conta.)
-- Cada vez que o código novo for enviado para a branch `main`, a Cloudflare
-  Pages publica o site de novo sozinha.
+- **O repositório precisa ficar público.** No plano grátis do GitHub, o
+  GitHub Pages só hospeda site de repositório público — se deixar privado,
+  o site sai do ar. Isso quer dizer que qualquer pessoa pode **ver o
+  código**, mas não mexer nele: só você, logado na sua conta, altera.
+  Por isso a regra de ouro acima importa: nenhum segredo vai no código
+  (senha e chave `service_role` nunca; a chave `anon` do Supabase é
+  pública por design e quem protege os dados é o banco).
+- Cada vez que o código novo for enviado para a branch `main`, o GitHub
+  publica o site de novo sozinho (aba **Actions** do repositório mostra
+  a publicação acontecendo).
 
-## 5. Ligar o Supabase na Cloudflare Pages
+## 5. Hospedagem no GitHub Pages + ligar o Supabase
 
-O site já está publicado em https://ael-3d.pages.dev. Agora é só entregar
-para ele o endereço e a chave do seu Supabase:
+O site é hospedado pelo próprio GitHub, de graça, no endereço
+**https://oiinunber-commits.github.io/AEL-3D/**. Funciona assim: o arquivo
+`.github/workflows/deploy-pages.yml` deste projeto manda o GitHub gerar o
+site e publicar toda vez que código novo chega na branch `main` (dá para
+acompanhar na aba **Actions** do repositório). Não precisa pagar nada nem
+instalar nada — mas, no plano grátis, o repositório tem que ficar
+**público** (passo 4) e o Pages precisa estar ligado uma vez:
+repositório → **Settings** → **Pages** → em **Build and deployment**,
+**Source: GitHub Actions**.
+
+Para sair do modo demonstração, entregue ao site o endereço e a chave do
+seu Supabase. No GitHub isso não vai num arquivo: vai nas **variáveis do
+Actions**, que o robô de publicação lê na hora de gerar o site.
 
 1. No Supabase, **Project Settings → API**: copie a **Project URL** e a
    **anon / public key** (passo 1). Nunca a `service_role`.
-2. Entre em https://dash.cloudflare.com → **Workers & Pages** → projeto
-   **ael-3d** → **Settings** → **Environment variables**.
-3. Adicione as três variáveis (ambiente **Production**):
+2. No GitHub, abra o repositório → **Settings** → **Secrets and variables**
+   → **Actions**.
+3. Na aba **Variables**, clique em **New repository variable** e cadastre:
    - `VITE_SUPABASE_URL` = Project URL do Supabase
      (ex.: `https://abcdefgh.supabase.co`)
    - `VITE_SUPABASE_ANON_KEY` = chave anon/public do Supabase
-   - `VITE_PUBLIC_URL` = `https://ael-3d.pages.dev`
-     (sem barra no final; é o endereço que vai dentro dos QR Codes)
-4. Salve e publique de novo para as variáveis valerem: aba **Deployments** →
-   no deploy mais recente, menu **⋯** → **Retry deployment**
-   (ou envie qualquer mudança pequena para o GitHub, que ela republica).
-5. Abra https://ael-3d.pages.dev: o aviso de **modo demonstração** tem que
-   sumir. Se continuar, confira se digitou os nomes das variáveis exatamente
-   como acima e se republicou depois de salvar.
+     (ela é pública por design; se preferir, pode cadastrar na aba
+     **Secrets** com o mesmo nome — o workflow lê dos dois lugares)
+   - `VITE_PUBLIC_URL` = `https://oiinunber-commits.github.io/AEL-3D`
+     (sem barra no final; é o endereço que vai dentro dos QR Codes.
+     Se não cadastrar, o app usa esse mesmo endereço como padrão.)
+4. Publique de novo para as variáveis valerem: aba **Actions** →
+   **Publicar no GitHub Pages** → **Run workflow** (ou envie qualquer
+   mudança pequena para a `main`, que republica sozinho).
+5. Abra https://oiinunber-commits.github.io/AEL-3D/: o aviso de **modo
+   demonstração** tem que sumir. Se continuar, confira se digitou os nomes
+   das variáveis exatamente como acima e se republicou depois de salvar.
 
 > Domínio próprio (ex.: `ael3d.com.br`) é opcional e pago. Quando comprar,
-> adicione em Cloudflare Pages → Custom domains, atualize `VITE_PUBLIC_URL`
-> e os endereços no Supabase (passo 2), e gere os QR Codes de novo.
+> ele pode apontar para o GitHub Pages (Settings → Pages → Custom domain)
+> ou para outra hospedagem (Cloudflare Pages, por exemplo, continua sendo
+> uma alternativa futura). Aí atualize `VITE_PUBLIC_URL` e os endereços no
+> Supabase (passo 2), e gere os QR Codes de novo.
 
 ## 6. Testar de verdade (antes de mostrar para dono de comércio)
 
@@ -260,7 +286,9 @@ Sem preencher o `.env`, ele roda em modo demonstração local.
   tamanho, ou rode o `schema.sql` atualizado e preencha nos próximos.
 - A demonstração usa o modelo "Classic Cheeseburger" da Mint, licença **CC0**
   (uso comercial permitido): https://mint.gg/free-3d-models/classic-cheeseburger
-  O crédito aparece na tela 3D da demonstração. Troque pelo modelo real de cada loja.
+  O crédito aparece na tela 3D da demonstração e a textura foi tratada
+  (menos saturação) para não parecer plástico. Troque pelo modelo real de
+  cada loja — o escaneado do produto de verdade é o que vende.
 - Acompanhamentos (Coca/suco/batata/sobremesa) são desenhos 3D simples gerados
   no código, em escala coerente com o produto, para montar a cena na mesa.
 
@@ -279,7 +307,7 @@ Já no código/banco:
 
 Depende de você:
 
-- 2FA nas contas GitHub/Supabase/Cloudflare e senhas diferentes em cada uma.
+- 2FA nas contas GitHub/Supabase e senhas diferentes em cada uma.
 - Nunca compartilhar senha, código ou `service_role`.
 - Backup: o Supabase faz backup do banco nos planos pagos; no gratuito, exporte
   de vez em quando (Database → Backups / ou copie os dados importantes).
@@ -310,5 +338,7 @@ supabase/schema.sql        tabelas + RLS + função de pedido + storage
 ```
 
 Stack: Vite + React + TypeScript, Supabase (Auth e-mail/senha + Postgres +
-Storage), deploy na Cloudflare Pages a partir do GitHub. Preços sempre em
+Storage), hospedagem no GitHub Pages (workflow em
+`.github/workflows/deploy-pages.yml`, endereço
+https://oiinunber-commits.github.io/AEL-3D/). Preços sempre em
 centavos no banco para não dar erro de arredondamento.

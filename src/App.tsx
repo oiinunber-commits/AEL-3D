@@ -5,6 +5,7 @@ import { demoPosts, demoProducts, demoStore, DEMO_MODEL_CREDIT } from './lib/dem
 import type { CartItem, Post, Product, Store } from './lib/types';
 import { brl, realSizeCm, SEGMENT_LABELS } from './lib/types';
 import Feed from './components/Feed';
+import InstallApp from './components/InstallApp';
 const OwnerPanel = lazy(() => import('./components/OwnerPanel'));
 const Loyalty = lazy(() => import('./components/Loyalty'));
 const ProductViewer = lazy(() => import('./components/ProductViewer'));
@@ -293,7 +294,7 @@ export default function App() {
           <p className="muted">Escolha a loja:</p>
           <div className="stack" style={{ padding: 0 }}>
             {allStores.map((s) => (
-              <a key={s.id} className="btn" href={`/?loja=${s.slug}`}>{s.name}</a>
+              <a key={s.id} className="btn" href={`${import.meta.env.BASE_URL}?loja=${s.slug}`}>{s.name}</a>
             ))}
           </div>
         </div>
@@ -314,6 +315,7 @@ export default function App() {
           </div>
         </div>
         {tableNumber && <span className="badge table">Mesa {tableNumber}</span>}
+        <InstallApp />
         {user ? (
           <>
             <button className="btn small" onClick={openOwnerPanel}>Painel do dono</button>
