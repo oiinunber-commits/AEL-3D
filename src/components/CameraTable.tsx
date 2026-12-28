@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Product } from '../lib/types';
 import { brl } from '../lib/types';
 import SceneCanvas, { SCENE_MAX_SCALE, SCENE_MIN_SCALE, SIDES, type SideKey } from './SceneCanvas';
+import ModelState, { type ModelStatus } from './ModelState';
 import { IconRotateL, IconRotateR, IconX } from './icons';
 
 interface Props {
@@ -11,6 +12,8 @@ interface Props {
   totalCents: number;
   onAddToOrder: () => void;
   onClose: () => void;
+  /** Se o 3D falhar, ver a foto em tela cheia (visualizador, sem cartão). */
+  onViewPhoto?: () => void;
   /** Promessa criada no toque do botão "Ver na mesa" (gesto do usuário). */
   initialStream: Promise<MediaStream>;
 }
@@ -23,13 +26,14 @@ type CamState = 'opening' | 'live' | 'error';
  * já criou a promessa no handler do clique). Timeout de 6s: nunca fica
  * preso em "Abrindo a câmera...".
  */
-export default function CameraTable({ product, sides, onToggleSide, totalCents, onAddToOrder, onClose, initialStream }: Props) {
+export default function CameraTable({ product, sides, onToggleSide, totalCents, onAddToOrder, onClose, onViewPhoto, initialStream }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [state, setState] = useState<CamState>('opening');
   const [errorMsg, setErrorMsg] = useState('');
   const [scale, setScale] = useState(1);
-  const [modelFailed, setModelFailed] = useState(false);
+  const [modelStatus, setModelStatus] = useState<ModelStatus>('loading');
+  const [modelRetry, setModelRetry] = useState(0);
   const [spin, setSpin] = useState(0);
   const attemptRef = useRef(0);
 
@@ -88,6 +92,8 @@ export default function CameraTable({ product, sides, onToggleSide, totalCents, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => { setModelStatus('loading'); }, [product.id]);
+
   const retry = () => {
     // Disparado direto neste toque, sem nada antes.
     const promise = navigator.mediaDevices.getUserMedia({
@@ -101,28 +107,24 @@ export default function CameraTable({ product, sides, onToggleSide, totalCents, 
     <div className="camera-full" role="dialog" aria-label="Produto na mesa pela câmera">
       <video ref={videoRef} className="cam" playsInline muted autoPlay />
       <div className="gl">
-        {modelFailed && product.image_url ? (
-          <img
-            src={product.image_url}
-            alt={product.name}
-            style={{
-              position: 'absolute', left: '50%', top: '46%',
-              width: `${Math.round(62 * scale)}%`, maxWidth: 420, aspectRatio: '4/3',
-              objectFit: 'cover', borderRadius: 20, transform: 'translate(-50%, -50%)',
-              boxShadow: '0 24px 50px rgba(0,0,0,0.45)',
-            }}
-          />
-        ) : (
-          <SceneCanvas
-            product={product}
-            sides={sides}
-            scale={scale}
-            transparent
-            spin={spin}
-            onScaleChange={setScale}
-            onModelError={() => setModelFailed(true)}
-          />
-        )}
+        <SceneCanvas
+          key={`${product.id}-${modelRetry}`}
+          product={product}
+          sides={sides}
+          scale={scale}
+          transparent
+          spin={spin}
+          onScaleChange={setScale}
+          onModelLoading={() => setModelStatus('loading')}
+          onModelReady={() => setModelStatus('ready')}
+          onModelError={() => setModelStatus('failed')}
+        />
+        <ModelState
+          status={modelStatus}
+          hasModel={Boolean(product.model_url)}
+          onRetry={() => { setModelStatus('loading'); setModelRetry((v) => v + 1); }}
+          onViewPhoto={product.image_url ? onViewPhoto : undefined}
+        />
       </div>
 
       <div className="camera-top">

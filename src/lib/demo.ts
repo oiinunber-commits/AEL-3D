@@ -7,10 +7,12 @@ import type { Post, Product, Store } from './types';
  *
  * Modelo 3D de demonstração: "Classic Cheeseburger" da Mint, licença CC0
  * (uso comercial permitido), https://mint.gg/free-3d-models/classic-cheeseburger
+ * O arquivo fica em public/models/ e é servido pela própria origem do site:
+ * o CDN da Mint não manda cabeçalho CORS e o navegador bloqueava o GLB
+ * cross-origin (a câmera abria, mas o lanche 3D nunca aparecia).
  * Cada loja troca pelo GLB escaneado do produto real dela (campo model_url).
  */
-export const DEMO_MODEL_URL =
-  'https://mint.gg/free-3d-models/download/classic-cheeseburger.glb';
+export const DEMO_MODEL_URL = '/models/classic-cheeseburger.glb';
 export const DEMO_MODEL_CREDIT = 'Modelo de demonstração: Mint (CC0)';
 
 export const demoStore: Store = {

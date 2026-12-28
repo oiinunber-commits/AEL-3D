@@ -23,6 +23,8 @@ interface Props {
   onScaleChange?: (scale: number) => void;
   onModelError?: () => void;
   onModelReady?: () => void;
+  /** Modelo começou a carregar (pai mostra "Carregando…", nunca foto colada). */
+  onModelLoading?: () => void;
 }
 
 /** Ajuste manual a partir do tamanho real (1 = tamanho aproximado do real). */
@@ -41,14 +43,16 @@ export const SCENE_MAX_SCALE = 1.6;
  *   tamanho aproximado do real, não medição exata garantida.
  * - Arrastar gira 360° com inércia leve; acompanhamentos entram ao lado,
  *   no mesmo chão e na mesma escala.
- * - Se o GLB faltar/falhar, avisa o pai para mostrar a foto do produto.
+ * - Se o GLB falhar, tenta carregar de novo 1x sozinho; só depois avisa o
+ *   pai (onModelError), que mostra mensagem + "Tentar de novo". Nunca cai
+ *   para foto dentro de cartão sobre a câmera.
  */
-export default function SceneCanvas({ product, sides, scale, transparent, spin = 0, onScaleChange, onModelError, onModelReady }: Props) {
+export default function SceneCanvas({ product, sides, scale, transparent, spin = 0, onScaleChange, onModelError, onModelReady, onModelLoading }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const stateRef = useRef({ scale, sides, spin });
   stateRef.current = { scale, sides, spin };
-  const callbacksRef = useRef({ onModelError, onModelReady, onScaleChange });
-  callbacksRef.current = { onModelError, onModelReady, onScaleChange };
+  const callbacksRef = useRef({ onModelError, onModelReady, onScaleChange, onModelLoading });
+  callbacksRef.current = { onModelError, onModelReady, onScaleChange, onModelLoading };
 
   useEffect(() => {
     const host = hostRef.current;
@@ -179,35 +183,57 @@ export default function SceneCanvas({ product, sides, scale, transparent, spin =
       // ---- Modelo do produto ----
       let modelReady = false;
       let dropStart = performance.now();
+      let modelHolder: InstanceType<typeof THREE.Group> | null = null;
+      let retryTimer = 0;
       if (product.model_url) {
-        new GLTFLoader().load(
-          product.model_url,
-          (gltf) => {
-            if (disposed) return;
-            const model = gltf.scene;
-            const box = new THREE.Box3().setFromObject(model);
-            const size = box.getSize(new THREE.Vector3());
-            const center = box.getCenter(new THREE.Vector3());
-            // Escala para a largura real do produto (cm -> unidades).
-            const s = productWidth / Math.max(size.x, size.z, 0.001);
-            model.scale.setScalar(s);
-            model.position.set(-center.x * s, -box.min.y * s, -center.z * s);
-            const holder = new THREE.Group();
-            holder.add(model);
-            holder.position.y = 1.15; // cai e pousa
-            group.add(holder);
-            modelHolder = holder;
-            modelReady = true;
-            dropStart = performance.now();
-            callbacksRef.current.onModelReady?.();
-          },
-          undefined,
-          () => { if (!disposed) callbacksRef.current.onModelError?.(); },
-        );
+        callbacksRef.current.onModelLoading?.();
+        const url = product.model_url;
+        // Carrega com 1 nova tentativa automática e teto de 20s por tentativa:
+        // rede lenta/CORS não pode deixar a tela vazia nem cair em foto colada.
+        const loadModel = (attempt: number) => {
+          let settled = false;
+          const fail = () => {
+            if (settled || disposed) return;
+            settled = true;
+            if (attempt < 1) {
+              retryTimer = window.setTimeout(() => { if (!disposed) loadModel(attempt + 1); }, 800);
+            } else {
+              callbacksRef.current.onModelError?.();
+            }
+          };
+          const timeout = window.setTimeout(fail, 20000);
+          new GLTFLoader().load(
+            url,
+            (gltf) => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(timeout);
+              if (disposed) return;
+              const model = gltf.scene;
+              const box = new THREE.Box3().setFromObject(model);
+              const size = box.getSize(new THREE.Vector3());
+              const center = box.getCenter(new THREE.Vector3());
+              // Escala para a largura real do produto (cm -> unidades).
+              const s = productWidth / Math.max(size.x, size.z, 0.001);
+              model.scale.setScalar(s);
+              model.position.set(-center.x * s, -box.min.y * s, -center.z * s);
+              const holder = new THREE.Group();
+              holder.add(model);
+              holder.position.y = 1.15; // cai e pousa
+              group.add(holder);
+              modelHolder = holder;
+              modelReady = true;
+              dropStart = performance.now();
+              callbacksRef.current.onModelReady?.();
+            },
+            undefined,
+            () => { window.clearTimeout(timeout); fail(); },
+          );
+        };
+        loadModel(0);
       } else {
         callbacksRef.current.onModelError?.();
       }
-      let modelHolder: InstanceType<typeof THREE.Group> | null = null;
 
       // ---- Interação: arrastar gira 360° com inércia; pinça aproxima/afasta ----
       let rotY = -0.35;
@@ -339,6 +365,7 @@ export default function SceneCanvas({ product, sides, scale, transparent, spin =
       tick();
 
       cleanup = () => {
+        window.clearTimeout(retryTimer);
         cancelAnimationFrame(raf);
         ro.disconnect();
         el.removeEventListener('pointerdown', down);

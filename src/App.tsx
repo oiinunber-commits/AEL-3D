@@ -10,6 +10,7 @@ const Loyalty = lazy(() => import('./components/Loyalty'));
 const ProductViewer = lazy(() => import('./components/ProductViewer'));
 import SceneCanvas, { SCENE_MAX_SCALE, SCENE_MIN_SCALE, SIDES, type SideKey } from './components/SceneCanvas';
 import CameraTable, { requestCameraStream } from './components/CameraTable';
+import ModelState, { type ModelStatus } from './components/ModelState';
 import { IconBag, IconChevronL, IconChevronR, IconCube, IconGift, IconGoogle, IconMenu, IconPlay, IconRotateL, IconRotateR, IconX } from './components/icons';
 
 type View = 'feed' | 'catalogo' | '3d' | 'pedido' | 'fidelidade' | 'painel';
@@ -38,7 +39,8 @@ export default function App() {
   const [sides, setSides] = useState<SideKey[]>([]);
   const [scale3d, setScale3d] = useState(1);
   const [spin, setSpin] = useState(0);
-  const [modelFailed, setModelFailed] = useState(false);
+  const [modelStatus, setModelStatus] = useState<ModelStatus>('loading');
+  const [modelRetry, setModelRetry] = useState(0);
   const [camera, setCamera] = useState<{ stream: Promise<MediaStream> } | null>(null);
   const [loginSheet, setLoginSheet] = useState<null | 'cliente' | 'dono'>(null);
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -157,7 +159,7 @@ export default function App() {
 
   const open3d = (product: Product) => {
     setSelected3d(product);
-    setModelFailed(false);
+    setModelStatus('loading');
     setView('3d');
   };
 
@@ -414,7 +416,7 @@ export default function App() {
                 <button
                   key={p.id}
                   className={`chip${product3d?.id === p.id ? ' on' : ''}`}
-                  onClick={() => { setSelected3d(p); setModelFailed(false); }}
+                  onClick={() => { setSelected3d(p); setModelStatus('loading'); }}
                 >
                   {p.name}
                 </button>
@@ -423,24 +425,25 @@ export default function App() {
             {product3d && (
               <>
                 <div className="viewer">
-                  {modelFailed && product3d.image_url ? (
-                    <button
-                      className="fallback-photo"
-                      onClick={() => setPhotoViewer({ list: products, index: Math.max(0, products.findIndex((p) => p.id === product3d.id)) })}
-                      aria-label={`Ampliar foto de ${product3d.name}`}
-                    >
-                      <img className="fallback-img" src={product3d.image_url} alt={product3d.name} />
-                    </button>
-                  ) : (
-                    <SceneCanvas
-                      product={product3d}
-                      sides={sides}
-                      scale={scale3d}
-                      spin={spin}
-                      onScaleChange={setScale3d}
-                      onModelError={() => setModelFailed(true)}
-                    />
-                  )}
+                  <SceneCanvas
+                    key={`${product3d.id}-${modelRetry}`}
+                    product={product3d}
+                    sides={sides}
+                    scale={scale3d}
+                    spin={spin}
+                    onScaleChange={setScale3d}
+                    onModelLoading={() => setModelStatus('loading')}
+                    onModelReady={() => setModelStatus('ready')}
+                    onModelError={() => setModelStatus('failed')}
+                  />
+                  <ModelState
+                    status={modelStatus}
+                    hasModel={Boolean(product3d.model_url)}
+                    onRetry={() => { setModelStatus('loading'); setModelRetry((v) => v + 1); }}
+                    onViewPhoto={product3d.image_url
+                      ? () => setPhotoViewer({ list: products, index: Math.max(0, products.findIndex((p) => p.id === product3d.id)) })
+                      : undefined}
+                  />
                   {products.length > 1 && (
                     <>
                       <button
@@ -449,7 +452,7 @@ export default function App() {
                         onClick={() => {
                           const i = products.findIndex((p) => p.id === product3d.id);
                           const prev = products[(i - 1 + products.length) % products.length];
-                          setSelected3d(prev); setModelFailed(false);
+                          setSelected3d(prev); setModelStatus('loading');
                         }}
                       >
                         <IconChevronL />
@@ -460,7 +463,7 @@ export default function App() {
                         onClick={() => {
                           const i = products.findIndex((p) => p.id === product3d.id);
                           const next = products[(i + 1) % products.length];
-                          setSelected3d(next); setModelFailed(false);
+                          setSelected3d(next); setModelStatus('loading');
                         }}
                       >
                         <IconChevronR />
@@ -628,6 +631,10 @@ export default function App() {
           totalCents={product3d.price_cents + sidesTotal}
           onAddToOrder={addSceneToOrder}
           onClose={() => setCamera(null)}
+          onViewPhoto={() => {
+            setCamera(null);
+            setPhotoViewer({ list: products, index: Math.max(0, products.findIndex((p) => p.id === product3d.id)) });
+          }}
           initialStream={camera.stream}
         />
       )}
