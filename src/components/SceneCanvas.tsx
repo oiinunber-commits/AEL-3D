@@ -671,9 +671,11 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
       window.addEventListener('pointerup', up);
       window.addEventListener('pointercancel', up);
 
+      let hostH = 1;
       const resize = () => {
         const w = host.clientWidth || 1;
         const h = host.clientHeight || 1;
+        hostH = h;
         renderer.setSize(w, h, false);
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
@@ -713,7 +715,7 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
             const delay = (n - 1 - i) * 0.055;
             const local = Math.min(1, Math.max(0, explodeT * 1.3 - delay));
             const eased = local * local * (3 - 2 * local);
-            const bob = Math.sin(performance.now() / 950 + l.phase) * 0.018 * eased;
+            const bob = Math.sin(performance.now() / 1400 + l.phase) * 0.008 * eased;
             l.group.position.y = l.assembledY + (l.explodedY - l.assembledY) * eased + bob;
             l.group.rotation.y = Math.sin(l.phase) * 0.07 * eased;
           });
@@ -722,47 +724,58 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
             modelHolder.scale.setScalar(1 - explodeT * 0.05);
           }
         }
-        // Tela do produto: gira sozinho no próprio eixo, devagar
-        // (0,30 rad/s ≈ 17°/s montado; 0,22 rad/s ≈ 13°/s explodido).
-        // Para na hora ao tocar/arrastar e só volta após 3,5 s sem
-        // interação — inclusive na vista explodida, para nunca competir
-        // com o dedo. A inclinação vertical volta suave ao ângulo de
-        // publicidade, sem o produto "orbitar" ou fugir do centro.
+        // Giro automático só no montado, bem devagar; explodido fica
+        // parado para o cliente olhar os ingredientes (ver abaixo).
         const idleMs = nowMs - lastInteract;
         // Lanche colocado fora do centro pelo dedo fica parado no lugar:
         // girar o grupo faria ele orbitar em volta do centro.
         const placedOffCenter = explodeT < 0.5 && modelHolder
           && Math.hypot(modelHolder.position.x, modelHolder.position.z) > 0.08;
-        if (closeUp && !dragging && !dragItem && pointers.size === 0
+        // Vista explodida NÃO gira sozinha: o cliente olha os ingredientes
+        // parados e gira ele mesmo com o dedo (pedido direto do usuário —
+        // "rodando em circulação" atrapalhava). Montado gira bem devagar
+        // (0,12 rad/s ≈ 7°/s), para ao menor toque e só volta após 4 s.
+        if (closeUp && explodeT < 0.05 && !dragging && !dragItem && pointers.size === 0
           && !placedOffCenter
-          && Math.abs(velY) <= 0.0004 && idleMs > 3500) {
-          rotY += (explodeT > 0.5 ? 0.22 : 0.3) * dt;
-          rotX += ((explodeT > 0.5 ? 0.02 : 0.05) - rotX) * Math.min(1, dt * 2);
+          && Math.abs(velY) <= 0.0004 && idleMs > 4000) {
+          rotY += 0.12 * dt;
+          rotX += (0.05 - rotX) * Math.min(1, dt * 2);
         }
         if (closeUp) {
           zoom += (zoomTarget - zoom) * 0.14;
-          // Explodido: a distância é CALCULADA para a pilha inteira caber
-          // com respiro, qualquer que seja o nº de camadas:
-          //   altura visível no plano do produto = 2·d·tan(fov/2)
-          //   d_altura = alturaDaPilha / (2·tan(fov/2)·0,75)
-          // ou seja, a pilha ocupa no máximo 75% da altura do quadro
-          // (12,5% de respiro em cima — selo — e embaixo — legenda/botão).
-          // d_largura garante a borda esquerda do lanche (deslocado para
-          // os rótulos à direita) dentro do quadro em tela estreita.
+          // Explodido: distância CALCULADA para a pilha inteira caber com
+          // folga de verdade, qualquer que seja o nº de camadas. A versão
+          // anterior mirava 75% da altura do card, mas o selo (topo) e o
+          // botão Montar + legenda (base) comem ~170px do card — no
+          // celular a pilha encostava/cortava em cima e embaixo. Agora:
+          //   pilha ocupa no máximo 62% da altura do card, centrada na
+          //   faixa livre entre selo (~58px) e botão/legenda (~112px),
+          //   com margem extra p/ geometria que passa da espessura nominal.
+          // d_largura garante a borda esquerda (lanche deslocado p/ os
+          // rótulos à direita) dentro do quadro em tela estreita.
           // A pinça continua aproximando a partir daí (zoom divide d).
           const targetScaleNow = stateRef.current.scale;
           let explodedDist = baseDist;
           if (explodedBurger) {
             const halfFovTan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-            const stackH = explodedBurger.height * targetScaleNow;
-            const distForHeight = stackH / (2 * halfFovTan * 0.75);
+            const stackH = (explodedBurger.height * 1.06 + 0.06) * targetScaleNow;
+            const distForHeight = stackH / (2 * halfFovTan * 0.62);
             const distForWidth = (0.38 + halfWidth * targetScaleNow)
               / (halfFovTan * Math.max(camera.aspect, 0.4));
             explodedDist = Math.max(baseDist * 1.18, distForHeight, distForWidth);
           }
           const d = (baseDist + (explodedDist - baseDist) * explodeT) / zoom;
           const assembledLookY = productWidth * 0.42;
-          const explodedLookY = (explodedBurger?.centerY ?? assembledLookY) * targetScaleNow;
+          let explodedLookY = (explodedBurger?.centerY ?? assembledLookY) * targetScaleNow;
+          if (explodedBurger && hostH > 1) {
+            // Centra a pilha na faixa livre (selo em cima, botão/legenda
+            // embaixo), não no centro geométrico do card.
+            const freeTopPx = 58;
+            const freeBottomPx = 112;
+            const centerFrac = (freeTopPx + (hostH - freeBottomPx)) / 2 / hostH;
+            const visibleH = 2 * d * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+            explodedLookY += (0.5 - centerFrac) * visibleH;
+          }
           const lookY = assembledLookY + (explodedLookY - assembledLookY) * explodeT;
           const camY = d * 0.2 * (1 - explodeT) + (lookY + d * 0.13) * explodeT;
           camera.position.set(0, camY, d);
