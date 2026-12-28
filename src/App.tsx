@@ -4,6 +4,7 @@ import { signInWithEmail, signInWithGoogle, signOut, signUpWithEmail, supabase, 
 import { demoPosts, demoProducts, demoStore, DEMO_MODEL_CREDIT } from './lib/demo';
 import type { CartItem, Post, Product, Store } from './lib/types';
 import { brl, productIngredients, realSizeCm, SEGMENT_LABELS } from './lib/types';
+import { burgerLayers, isBurgerProduct } from './lib/burgerLayers';
 import Feed from './components/Feed';
 import InstallApp from './components/InstallApp';
 const OwnerPanel = lazy(() => import('./components/OwnerPanel'));
@@ -12,7 +13,7 @@ const ProductViewer = lazy(() => import('./components/ProductViewer'));
 import SceneCanvas, { SCENE_MAX_SCALE, SCENE_MIN_SCALE, SIDES, type SideKey } from './components/SceneCanvas';
 import CameraTable, { requestCameraStream } from './components/CameraTable';
 import ModelState, { type ModelStatus } from './components/ModelState';
-import { IconBag, IconCart, IconChevronL, IconChevronR, IconCube, IconGift, IconGoogle, IconMenu, IconPlay, IconRotateL, IconRotateR, IconX } from './components/icons';
+import { IconBag, IconCart, IconChevronL, IconChevronR, IconCube, IconGift, IconGoogle, IconLayers, IconMenu, IconPlay, IconRotateL, IconRotateR, IconX } from './components/icons';
 
 type View = 'feed' | 'catalogo' | '3d' | 'pedido' | 'fidelidade' | 'painel';
 
@@ -41,6 +42,7 @@ export default function App() {
   const [scale3d, setScale3d] = useState(1);
   const [qty3d, setQty3d] = useState(1);
   const [spin, setSpin] = useState(0);
+  const [exploded, setExploded] = useState(false);
   const [modelStatus, setModelStatus] = useState<ModelStatus>('loading');
   const [modelRetry, setModelRetry] = useState(0);
   const [camera, setCamera] = useState<{ stream: Promise<MediaStream> } | null>(null);
@@ -135,6 +137,12 @@ export default function App() {
   const product3d = selected3d && products.some((p) => p.id === selected3d.id)
     ? selected3d
     : products.find((p) => p.model_url) ?? products[0] ?? null;
+  // Camadas explodidas só para hambúrguer/lanche (bebida, sobremesa,
+  // acompanhamento e outros segmentos não ganham o botão).
+  const layers3d = useMemo(
+    () => (product3d && isBurgerProduct(product3d) ? burgerLayers(product3d) : []),
+    [product3d],
+  );
 
   const sideProduct = useCallback((key: SideKey): Product | null => {
     const side = SIDES.find((s) => s.key === key)!;
@@ -162,6 +170,7 @@ export default function App() {
   const open3d = (product: Product) => {
     setSelected3d(product);
     setQty3d(1);
+    setExploded(false);
     setModelStatus('loading');
     setView('3d');
   };
@@ -419,7 +428,7 @@ export default function App() {
                 <button
                   key={p.id}
                   className={`chip${product3d?.id === p.id ? ' on' : ''}`}
-                  onClick={() => { setSelected3d(p); setModelStatus('loading'); }}
+                  onClick={() => { setSelected3d(p); setExploded(false); setModelStatus('loading'); }}
                 >
                   {p.name}
                 </button>
@@ -427,11 +436,13 @@ export default function App() {
             </div>
             {product3d && (
               <>
-                <div className="viewer">
-                  <span className="badge-360">3D · 360°</span>
+                <div className={`viewer${exploded ? ' exploded' : ''}`}>
+                  <span className="badge-360">{exploded ? 'Ingredientes · 360°' : '3D · 360°'}</span>
                   <SceneCanvas
                     key={`${product3d.id}-${modelRetry}`}
                     closeUp
+                    exploded={exploded}
+                    layers={layers3d}
                     product={product3d}
                     sides={sides}
                     scale={scale3d}
@@ -441,6 +452,7 @@ export default function App() {
                     onModelReady={() => setModelStatus('ready')}
                     onModelError={() => setModelStatus('failed')}
                   />
+                  {!exploded && (
                   <ModelState
                     status={modelStatus}
                     hasModel={Boolean(product3d.model_url)}
@@ -449,6 +461,31 @@ export default function App() {
                       ? () => setPhotoViewer({ list: products, index: Math.max(0, products.findIndex((p) => p.id === product3d.id)) })
                       : undefined}
                   />
+                  )}
+                  {layers3d.length > 0 && (
+                    <>
+                      <div className={`layer-labels${exploded ? ' on' : ''}`} aria-hidden={!exploded}>
+                        {layers3d.map((l, i) => (
+                          <span
+                            className="layer-label"
+                            key={`${l.kind}-${i}`}
+                            style={{ transitionDelay: exploded ? `${i * 70}ms` : '0ms' }}
+                          >
+                            <span className="layer-dot" style={{ background: l.color }} />
+                            {l.label}
+                          </span>
+                        ))}
+                      </div>
+                      <button
+                        className={`explode-btn${exploded ? ' on' : ''}`}
+                        aria-pressed={exploded}
+                        onClick={() => setExploded((v) => !v)}
+                      >
+                        <IconLayers size={18} />
+                        {exploded ? 'Montar o lanche' : 'Ver ingredientes'}
+                      </button>
+                    </>
+                  )}
                   {products.length > 1 && (
                     <>
                       <button
@@ -457,7 +494,7 @@ export default function App() {
                         onClick={() => {
                           const i = products.findIndex((p) => p.id === product3d.id);
                           const prev = products[(i - 1 + products.length) % products.length];
-                          setSelected3d(prev); setModelStatus('loading');
+                          setSelected3d(prev); setExploded(false); setModelStatus('loading');
                         }}
                       >
                         <IconChevronL />
@@ -468,7 +505,7 @@ export default function App() {
                         onClick={() => {
                           const i = products.findIndex((p) => p.id === product3d.id);
                           const next = products[(i + 1) % products.length];
-                          setSelected3d(next); setModelStatus('loading');
+                          setSelected3d(next); setExploded(false); setModelStatus('loading');
                         }}
                       >
                         <IconChevronR />
@@ -476,7 +513,9 @@ export default function App() {
                     </>
                   )}
                   <div className="viewer-hint">
-                    {product3d.name} · {brl(product3d.price_cents)} · ≈{String(realSizeCm(product3d)).replace('.', ',')} cm (tamanho aproximado do real) · arraste para girar · pinça aproxima
+                    {exploded
+                      ? 'Camadas dos ingredientes · arraste para girar · pinça aproxima'
+                      : `${product3d.name} · ${brl(product3d.price_cents)} · ≈${String(realSizeCm(product3d)).replace('.', ',')} cm (tamanho aproximado do real) · arraste para girar · pinça aproxima`}
                   </div>
                 </div>
                 <div className="product-detail">
@@ -485,13 +524,28 @@ export default function App() {
                   {productIngredients(product3d).length > 0 && (
                     <>
                       <div className="ingredients" aria-label="Ingredientes">
-                        {productIngredients(product3d).map((ing) => (
-                          <span className="ingredient" key={ing}>
-                            <span className="dot">{ing.slice(0, 1).toUpperCase()}</span>
-                            {ing}
-                          </span>
-                        ))}
+                        {productIngredients(product3d).map((ing) => {
+                          const layerColor = layers3d.find((l) => l.label === ing)?.color;
+                          return (
+                            <span className={`ingredient${exploded ? ' on' : ''}`} key={ing}>
+                              <span
+                                className="dot"
+                                style={exploded && layerColor
+                                  ? { background: layerColor, color: '#fff' }
+                                  : undefined}
+                              >
+                                {ing.slice(0, 1).toUpperCase()}
+                              </span>
+                              {ing}
+                            </span>
+                          );
+                        })}
                       </div>
+                      {exploded && (
+                        <p className="muted" style={{ margin: '2px 0 0' }}>
+                          Camadas ilustrativas dos ingredientes cadastrados — o modelo na mesa é o produto montado.
+                        </p>
+                      )}
                       {demoMode && <p className="muted" style={{ margin: '2px 0 0' }}>Ingredientes de exemplo da demonstração.</p>}
                     </>
                   )}

@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import type { Product } from '../lib/types';
 import { realSizeCm } from '../lib/types';
+import type { BurgerLayer } from '../lib/burgerLayers';
+import { buildExplodedBurger } from './explodedBurger';
 
 export type SideKey = 'coca' | 'suco' | 'batata' | 'sobremesa';
 
@@ -19,6 +21,13 @@ interface Props {
   transparent?: boolean;
   /** Visualizador (não câmera): produto maior no quadro, ângulo de publicidade. */
   closeUp?: boolean;
+  /**
+   * Vista explodida: o lanche se separa em camadas flutuando (só no
+   * visualizador; na câmera/mesa não entra, para não poluir).
+   */
+  exploded?: boolean;
+  /** Camadas do lanche (ingredientes cadastrados); vazio = sem vista explodida. */
+  layers?: BurgerLayer[];
   /** Incrementa/decrementa para girar pelos botões. */
   spin?: number;
   /** Pinça/toque duplo pedem novo tamanho (mesmo controle dos botões Menor/Maior). */
@@ -49,10 +58,11 @@ export const SCENE_MAX_SCALE = 1.6;
  *   pai (onModelError), que mostra mensagem + "Tentar de novo". Nunca cai
  *   para foto dentro de cartão sobre a câmera.
  */
-export default function SceneCanvas({ product, sides, scale, transparent, closeUp, spin = 0, onScaleChange, onModelError, onModelReady, onModelLoading }: Props) {
+export default function SceneCanvas({ product, sides, scale, transparent, closeUp, exploded = false, layers, spin = 0, onScaleChange, onModelError, onModelReady, onModelLoading }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const stateRef = useRef({ scale, sides, spin });
-  stateRef.current = { scale, sides, spin };
+  const stateRef = useRef({ scale, sides, spin, exploded });
+  stateRef.current = { scale, sides, spin, exploded };
+  const layersKey = layers?.map((l) => `${l.kind}:${l.label}`).join('|') ?? '';
   const callbacksRef = useRef({ onModelError, onModelReady, onScaleChange, onModelLoading });
   callbacksRef.current = { onModelError, onModelReady, onScaleChange, onModelLoading };
 
@@ -174,6 +184,14 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
       };
       const mainShadow = makeShadow(productWidth * 1.22, productWidth * 0.66, 0, productWidth * 0.05);
       scene.add(mainShadow);
+
+      // Vista explodida procedural (só visualizador de lanche): as camadas
+      // nascem montadas e escondidas; o tick separa/monta com animação.
+      const explodedBurger = closeUp && layers && layers.length > 0
+        ? buildExplodedBurger(THREE, layers, halfWidth)
+        : null;
+      if (explodedBurger) group.add(explodedBurger.group);
+      let explodeT = 0; // 0 = montado (GLB), 1 = camadas separadas
 
       // ---- Acompanhamentos com cara de verdade, escala coerente ----
       // Unidade = 10 cm. Lata 350 ml: 12,2 × 6,6 cm. Copo de suco: 13 cm.
@@ -448,7 +466,7 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
         setRay(clientX, clientY);
         const targets: { key: ItemKey; obj: InstanceType<typeof THREE.Group> }[] = [];
         if (modelHolder) targets.push({ key: 'produto', obj: modelHolder });
-        sideGroups.forEach((g, k) => { if (g.visible) targets.push({ key: k, obj: g }); });
+        sideGroups.forEach((g, k) => { if (g.visible && explodeT < 0.35) targets.push({ key: k, obj: g }); });
         for (const t of targets) {
           if (raycaster.intersectObject(t.obj, true).length > 0) return t.key;
         }
@@ -603,32 +621,65 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
         const spinDelta = stateRef.current.spin - lastSpin;
         if (spinDelta !== 0) { velY += spinDelta * 0.09; lastSpin = stateRef.current.spin; }
         if (!dragging && Math.abs(velY) > 0.0004) { rotY += velY; velY *= 0.94; }
+        // Vista explodida: separa/monta suave (0 = GLB montado, 1 = camadas).
+        const explodeTarget = explodedBurger && stateRef.current.exploded ? 1 : 0;
+        explodeT += (explodeTarget - explodeT) * 0.07;
+        if (Math.abs(explodeTarget - explodeT) < 0.002) explodeT = explodeTarget;
+        if (explodedBurger) {
+          const n = explodedBurger.layers.length;
+          explodedBurger.group.visible = explodeT > 0.02;
+          explodedBurger.layers.forEach((l, i) => {
+            // Cascata: o topo sobe primeiro, a base por último.
+            const delay = (n - 1 - i) * 0.055;
+            const local = Math.min(1, Math.max(0, explodeT * 1.3 - delay));
+            const eased = local * local * (3 - 2 * local);
+            const bob = Math.sin(performance.now() / 950 + l.phase) * 0.018 * eased;
+            l.group.position.y = l.assembledY + (l.explodedY - l.assembledY) * eased + bob;
+            l.group.rotation.y = Math.sin(l.phase) * 0.07 * eased;
+          });
+          if (modelHolder) {
+            modelHolder.visible = explodeT < 0.14;
+            modelHolder.scale.setScalar(1 - explodeT * 0.05);
+          }
+        }
         // Tela do produto: gira sozinho, suave; para ao tocar e volta
-        // depois de 2,5s sem interação.
+        // depois de 2,5s sem interação. Explodido gira devagar sempre
+        // (menos enquanto o dedo está na tela).
         if (closeUp && !dragging && !dragItem && pointers.size === 0
-          && performance.now() - lastInteract > 2500 && Math.abs(velY) <= 0.0004) {
-          rotY += 0.0055;
+          && Math.abs(velY) <= 0.0004
+          && (explodeT > 0.5 || performance.now() - lastInteract > 2500)) {
+          rotY += explodeT > 0.5 ? 0.0042 : 0.0055;
         }
         if (closeUp) {
           zoom += (zoomTarget - zoom) * 0.14;
-          const d = baseDist / zoom;
-          camera.position.set(0, d * 0.2, d);
-          camera.lookAt(0, productWidth * 0.42, 0);
+          // Explodido: câmera recua e sobe para caber a pilha de camadas;
+          // a pinça continua aproximando a partir daí.
+          const d = (baseDist / zoom) * (1 + explodeT * 0.38);
+          const lookY = productWidth * 0.42
+            + ((explodedBurger?.centerY ?? productWidth * 0.42) - productWidth * 0.42) * explodeT;
+          camera.position.set(0, d * (0.2 - explodeT * 0.05) + (lookY - productWidth * 0.42), d);
+          camera.lookAt(0, lookY, 0);
         }
         group.rotation.y = rotY;
-        group.rotation.x = rotX;
+        group.rotation.x = rotX * (1 - explodeT * 0.7);
+        // Explodido desloca o lanche para a esquerda: rótulos à direita.
+        group.position.x = -0.3 * explodeT;
         if (modelHolder) {
-          mainShadow.position.x = modelHolder.position.x * group.scale.x;
+          mainShadow.position.x = group.position.x + modelHolder.position.x * group.scale.x;
           mainShadow.position.z = modelHolder.position.z * group.scale.x + productWidth * 0.05;
+        } else {
+          mainShadow.position.x = group.position.x;
         }
         const targetScale = stateRef.current.scale;
         const cur = group.scale.x + (targetScale - group.scale.x) * 0.16;
         group.scale.setScalar(cur);
         mainShadow.scale.setScalar(cur);
         const activeSides = stateRef.current.sides;
-        sideGroups.forEach((g, k) => { g.visible = activeSides.includes(k); });
+        // Explodido é foco nos ingredientes: acompanhamentos somem da cena
+        // (continuam selecionados e no total) e voltam ao montar.
+        sideGroups.forEach((g, k) => { g.visible = activeSides.includes(k) && explodeT < 0.35; });
         sideShadows.forEach((sh, k) => {
-          sh.visible = activeSides.includes(k);
+          sh.visible = activeSides.includes(k) && explodeT < 0.35;
           sh.scale.setScalar(cur);
           const g = sideGroups.get(k)!;
           sh.position.x = g.position.x * cur;
@@ -640,8 +691,11 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
           const bounce = t > 0.82 ? Math.sin((t - 0.82) / 0.18 * Math.PI) * 0.035 : 0;
           modelHolder.position.y = 0.65 * (1 - ease) + bounce;
           const shScale = 0.75 + 0.25 * ease;
-          mainShadow.material && ((mainShadow.material as InstanceType<typeof THREE.MeshBasicMaterial>).opacity = 0.55 + 0.45 * ease);
+          mainShadow.material && ((mainShadow.material as InstanceType<typeof THREE.MeshBasicMaterial>).opacity = (0.55 + 0.45 * ease) * (1 - explodeT * 0.45));
           mainShadow.scale.set(cur * shScale, cur * shScale, 1);
+        } else if (explodedBurger) {
+          // Sem GLB (lanche sem modelo): a sombra acompanha as camadas.
+          mainShadow.material && ((mainShadow.material as InstanceType<typeof THREE.MeshBasicMaterial>).opacity = 1 - explodeT * 0.45);
         }
         renderer.render(scene, camera);
       };
@@ -671,7 +725,7 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
     return () => { disposed = true; cleanup?.(); };
     // Recria a cena quando o produto muda; escala/acompanhamentos são ao vivo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [product.id, product.model_url, product.real_size_cm, transparent, closeUp]);
+  }, [product.id, product.model_url, product.real_size_cm, transparent, closeUp, layersKey]);
 
   return <div ref={hostRef} style={{ position: 'absolute', inset: 0 }} aria-label={`Produto em 3D: ${product.name}`} />;
 }
