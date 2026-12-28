@@ -1,0 +1,399 @@
+-- =====================================================================
+-- AEL 3D — schema do banco (Supabase / Postgres)
+-- Rode este arquivo inteiro no SQL Editor do seu projeto Supabase.
+-- Pode rodar de novo: ele usa "if not exists" / "or replace" onde dá.
+--
+-- Modelo de segurança (skill seguranca_de_apps):
+--  * Row Level Security LIGADA em todas as tabelas. Sem política = sem acesso.
+--  * Leitura pública só do catálogo/feed (lojas, produtos ativos, posts,
+--    curtidas, comentários, perfis públicos).
+--  * Escrita de loja/produto/post: só o dono autenticado (owner_id = auth.uid())
+--    e somente na própria loja. Pessoa logada no Google NÃO entra em loja alheia.
+--  * Cliente autenticado curte/comenta apenas como ele mesmo (user_id = auth.uid()).
+--  * Pedido de mesa pode ser criado SEM login, mas só pela função create_order,
+--    que calcula preço/total NO SERVIDOR a partir do catálogo (nunca aceita
+--    valor vindo da tela). Ninguém lê pedido alheio: só o dono da loja e,
+--    se logado, o próprio cliente.
+--  * A chave service_role nunca vai para o navegador; o app usa só a anon key.
+-- =====================================================================
+
+create extension if not exists pgcrypto;
+
+-- ---------------------------------------------------------------------
+-- Perfis públicos (nome/foto vindos do Google)
+-- ---------------------------------------------------------------------
+create table if not exists public.profiles (
+  id uuid primary key references auth.users (id) on delete cascade,
+  display_name text check (char_length(display_name) <= 80),
+  avatar_url text check (char_length(avatar_url) <= 500),
+  created_at timestamptz not null default now()
+);
+
+-- Cria/atualiza o perfil quando a pessoa entra com o Google.
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.profiles (id, display_name, avatar_url)
+  values (
+    new.id,
+    coalesce(new.raw_user_meta_data ->> 'full_name', new.raw_user_meta_data ->> 'name'),
+    new.raw_user_meta_data ->> 'avatar_url'
+  )
+  on conflict (id) do update
+    set display_name = excluded.display_name,
+        avatar_url = excluded.avatar_url;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- ---------------------------------------------------------------------
+-- Lojas
+-- ---------------------------------------------------------------------
+create table if not exists public.stores (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users (id) on delete cascade,
+  slug text not null unique check (slug ~ '^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$'),
+  name text not null check (char_length(name) between 1 and 80),
+  segment text not null default 'alimentacao'
+    check (segment in ('alimentacao', 'loja', 'servicos')),
+  whatsapp text check (whatsapp ~ '^[0-9]{10,15}$'),
+  logo_url text check (char_length(logo_url) <= 500),
+  accent_color text not null default '#d4a94e' check (accent_color ~ '^#[0-9a-fA-F]{6}$'),
+  accepting_orders boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists stores_owner_idx on public.stores (owner_id);
+
+-- Verdadeiro se o usuário logado é o dono da loja indicada.
+-- security definer evita recursão de RLS nas políticas das outras tabelas.
+create or replace function public.is_store_owner(p_store_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.stores s
+    where s.id = p_store_id and s.owner_id = auth.uid()
+  );
+$$;
+
+-- ---------------------------------------------------------------------
+-- Produtos / serviços do catálogo
+-- ---------------------------------------------------------------------
+create table if not exists public.products (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores (id) on delete cascade,
+  name text not null check (char_length(name) between 1 and 100),
+  description text check (char_length(description) <= 400),
+  category text not null default 'Destaques' check (char_length(category) <= 50),
+  price_cents integer not null check (price_cents >= 0 and price_cents <= 10000000),
+  image_url text check (char_length(image_url) <= 500),
+  video_url text check (char_length(video_url) <= 500),
+  model_url text check (char_length(model_url) <= 500), -- GLB do produto escaneado
+  active boolean not null default true,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists products_store_idx on public.products (store_id, sort_order);
+
+-- ---------------------------------------------------------------------
+-- Feed de vídeos do dono
+-- ---------------------------------------------------------------------
+create table if not exists public.posts (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores (id) on delete cascade,
+  product_id uuid references public.products (id) on delete set null,
+  video_url text check (char_length(video_url) <= 500),
+  image_url text check (char_length(image_url) <= 500),
+  caption text check (char_length(caption) <= 300),
+  created_at timestamptz not null default now(),
+  check (video_url is not null or image_url is not null)
+);
+
+create index if not exists posts_store_idx on public.posts (store_id, created_at desc);
+
+-- ---------------------------------------------------------------------
+-- Curtidas e comentários (cliente logado, como ele mesmo)
+-- ---------------------------------------------------------------------
+create table if not exists public.likes (
+  post_id uuid not null references public.posts (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (post_id, user_id)
+);
+
+create table if not exists public.comments (
+  id uuid primary key default gen_random_uuid(),
+  post_id uuid not null references public.posts (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  body text not null check (char_length(body) between 1 and 500),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists comments_post_idx on public.comments (post_id, created_at);
+
+-- ---------------------------------------------------------------------
+-- Pedidos (mesa / balcão). Criação só via create_order (preço no servidor).
+-- ---------------------------------------------------------------------
+create table if not exists public.orders (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores (id) on delete cascade,
+  customer_id uuid references auth.users (id) on delete set null,
+  customer_name text check (char_length(customer_name) <= 80),
+  table_number integer check (table_number between 1 and 999),
+  status text not null default 'novo'
+    check (status in ('novo', 'preparando', 'pronto', 'entregue', 'cancelado')),
+  total_cents integer not null check (total_cents >= 0),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists orders_store_idx on public.orders (store_id, created_at desc);
+
+create table if not exists public.order_items (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders (id) on delete cascade,
+  product_id uuid references public.products (id) on delete set null,
+  name_snapshot text not null,
+  price_cents_snapshot integer not null check (price_cents_snapshot >= 0),
+  quantity integer not null check (quantity between 1 and 50)
+);
+
+create index if not exists order_items_order_idx on public.order_items (order_id);
+
+-- Cria o pedido calculando tudo a partir do catálogo salvo.
+-- p_items: [{"product_id": "...", "quantity": 2}, ...]
+-- Funciona sem login (cliente da mesa) e logado (grava customer_id).
+create or replace function public.create_order(
+  p_store_slug text,
+  p_table_number integer,
+  p_customer_name text,
+  p_items jsonb
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_store public.stores%rowtype;
+  v_order_id uuid;
+  v_total integer := 0;
+  v_item jsonb;
+  v_product public.products%rowtype;
+  v_qty integer;
+  v_count integer := 0;
+begin
+  select * into v_store from public.stores where slug = p_store_slug;
+  if not found then
+    raise exception 'Loja não encontrada.';
+  end if;
+  if not v_store.accepting_orders then
+    raise exception 'Esta loja não está aceitando pedidos agora.';
+  end if;
+  if p_table_number is not null and (p_table_number < 1 or p_table_number > 999) then
+    raise exception 'Número de mesa inválido.';
+  end if;
+  if p_items is null or jsonb_typeof(p_items) <> 'array'
+     or jsonb_array_length(p_items) = 0 or jsonb_array_length(p_items) > 50 then
+    raise exception 'Pedido sem itens ou com itens demais.';
+  end if;
+
+  insert into public.orders (store_id, customer_id, customer_name, table_number, total_cents)
+  values (v_store.id, auth.uid(), nullif(left(coalesce(p_customer_name, ''), 80), ''),
+          p_table_number, 0)
+  returning id into v_order_id;
+
+  for v_item in select * from jsonb_array_elements(p_items) loop
+    v_qty := coalesce((v_item ->> 'quantity')::integer, 1);
+    if v_qty < 1 or v_qty > 50 then
+      raise exception 'Quantidade inválida.';
+    end if;
+    select * into v_product from public.products
+     where id = (v_item ->> 'product_id')::uuid
+       and store_id = v_store.id and active = true;
+    if not found then
+      raise exception 'Produto inválido para esta loja.';
+    end if;
+    insert into public.order_items (order_id, product_id, name_snapshot, price_cents_snapshot, quantity)
+    values (v_order_id, v_product.id, v_product.name, v_product.price_cents, v_qty);
+    v_total := v_total + v_product.price_cents * v_qty;
+    v_count := v_count + 1;
+  end loop;
+
+  if v_count = 0 then
+    raise exception 'Pedido sem itens.';
+  end if;
+
+  update public.orders set total_cents = v_total where id = v_order_id;
+  return v_order_id;
+end;
+$$;
+
+revoke all on function public.create_order(text, integer, text, jsonb) from public;
+grant execute on function public.create_order(text, integer, text, jsonb) to anon, authenticated;
+
+-- ---------------------------------------------------------------------
+-- Escaneamento 3D do produto real (fotos -> modelo). Só o dono vê.
+-- ---------------------------------------------------------------------
+create table if not exists public.product_scans (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores (id) on delete cascade,
+  product_id uuid references public.products (id) on delete set null,
+  status text not null default 'aguardando_fotos'
+    check (status in ('aguardando_fotos', 'processando', 'pronto', 'erro')),
+  photo_urls text[] not null default '{}',
+  created_at timestamptz not null default now()
+);
+
+-- =====================================================================
+-- Row Level Security
+-- =====================================================================
+alter table public.profiles enable row level security;
+alter table public.stores enable row level security;
+alter table public.products enable row level security;
+alter table public.posts enable row level security;
+alter table public.likes enable row level security;
+alter table public.comments enable row level security;
+alter table public.orders enable row level security;
+alter table public.order_items enable row level security;
+alter table public.product_scans enable row level security;
+
+-- Perfis: leitura pública (nome/foto no comentário); escrita só do próprio.
+drop policy if exists "profiles_select" on public.profiles;
+create policy "profiles_select" on public.profiles for select using (true);
+drop policy if exists "profiles_insert_own" on public.profiles;
+create policy "profiles_insert_own" on public.profiles for insert
+  with check (id = auth.uid());
+drop policy if exists "profiles_update_own" on public.profiles;
+create policy "profiles_update_own" on public.profiles for update
+  using (id = auth.uid()) with check (id = auth.uid());
+
+-- Lojas: leitura pública; criar/editar/apagar só o dono, na própria loja.
+drop policy if exists "stores_select" on public.stores;
+create policy "stores_select" on public.stores for select using (true);
+drop policy if exists "stores_insert_own" on public.stores;
+create policy "stores_insert_own" on public.stores for insert
+  with check (owner_id = auth.uid());
+drop policy if exists "stores_update_own" on public.stores;
+create policy "stores_update_own" on public.stores for update
+  using (owner_id = auth.uid()) with check (owner_id = auth.uid());
+drop policy if exists "stores_delete_own" on public.stores;
+create policy "stores_delete_own" on public.stores for delete
+  using (owner_id = auth.uid());
+
+-- Produtos: público vê os ativos; dono vê e mexe em todos os da loja dele.
+drop policy if exists "products_select" on public.products;
+create policy "products_select" on public.products for select
+  using (active = true or public.is_store_owner(store_id));
+drop policy if exists "products_write_owner" on public.products;
+create policy "products_write_owner" on public.products for all
+  using (public.is_store_owner(store_id))
+  with check (public.is_store_owner(store_id));
+
+-- Posts do feed: leitura pública; escrita só do dono da loja.
+drop policy if exists "posts_select" on public.posts;
+create policy "posts_select" on public.posts for select using (true);
+drop policy if exists "posts_write_owner" on public.posts;
+create policy "posts_write_owner" on public.posts for all
+  using (public.is_store_owner(store_id))
+  with check (public.is_store_owner(store_id));
+
+-- Curtidas: leitura pública (contador); curtir/descurtir só como si mesmo.
+drop policy if exists "likes_select" on public.likes;
+create policy "likes_select" on public.likes for select using (true);
+drop policy if exists "likes_insert_own" on public.likes;
+create policy "likes_insert_own" on public.likes for insert
+  with check (user_id = auth.uid());
+drop policy if exists "likes_delete_own" on public.likes;
+create policy "likes_delete_own" on public.likes for delete
+  using (user_id = auth.uid());
+
+-- Comentários: leitura pública; comentar como si mesmo;
+-- apagar: o autor ou o dono da loja do post (moderação).
+drop policy if exists "comments_select" on public.comments;
+create policy "comments_select" on public.comments for select using (true);
+drop policy if exists "comments_insert_own" on public.comments;
+create policy "comments_insert_own" on public.comments for insert
+  with check (user_id = auth.uid());
+drop policy if exists "comments_delete_author_or_owner" on public.comments;
+create policy "comments_delete_author_or_owner" on public.comments for delete
+  using (
+    user_id = auth.uid()
+    or exists (
+      select 1 from public.posts p
+      where p.id = comments.post_id and public.is_store_owner(p.store_id)
+    )
+  );
+
+-- Pedidos: SEM política de insert direto (só pela função create_order).
+-- Leitura: dono da loja ou o cliente logado dono do pedido.
+-- Atualizar status: só o dono da loja.
+drop policy if exists "orders_select_owner_or_customer" on public.orders;
+create policy "orders_select_owner_or_customer" on public.orders for select
+  using (public.is_store_owner(store_id) or customer_id = auth.uid());
+drop policy if exists "orders_update_owner" on public.orders;
+create policy "orders_update_owner" on public.orders for update
+  using (public.is_store_owner(store_id))
+  with check (public.is_store_owner(store_id));
+
+-- Itens do pedido: leitura junto com o pedido; sem escrita direta.
+drop policy if exists "order_items_select" on public.order_items;
+create policy "order_items_select" on public.order_items for select
+  using (exists (
+    select 1 from public.orders o
+    where o.id = order_items.order_id
+      and (public.is_store_owner(o.store_id) or o.customer_id = auth.uid())
+  ));
+
+-- Escaneamentos: só o dono da loja, em tudo.
+drop policy if exists "scans_owner_all" on public.product_scans;
+create policy "scans_owner_all" on public.product_scans for all
+  using (public.is_store_owner(store_id))
+  with check (public.is_store_owner(store_id));
+
+-- =====================================================================
+-- Storage: bucket público "media" (vídeos/fotos/logo/modelos GLB)
+-- Leitura pública; upload/edição só do dono, dentro da pasta da loja dele:
+-- caminho do arquivo = <store_id>/<arquivo>
+-- =====================================================================
+insert into storage.buckets (id, name, public)
+values ('media', 'media', true)
+on conflict (id) do nothing;
+
+drop policy if exists "media_public_read" on storage.objects;
+create policy "media_public_read" on storage.objects for select
+  using (bucket_id = 'media');
+
+drop policy if exists "media_owner_write" on storage.objects;
+create policy "media_owner_write" on storage.objects for insert
+  with check (
+    bucket_id = 'media'
+    and public.is_store_owner(((storage.foldername(name))[1])::uuid)
+  );
+
+drop policy if exists "media_owner_update" on storage.objects;
+create policy "media_owner_update" on storage.objects for update
+  using (
+    bucket_id = 'media'
+    and public.is_store_owner(((storage.foldername(name))[1])::uuid)
+  );
+
+drop policy if exists "media_owner_delete" on storage.objects;
+create policy "media_owner_delete" on storage.objects for delete
+  using (
+    bucket_id = 'media'
+    and public.is_store_owner(((storage.foldername(name))[1])::uuid)
+  );

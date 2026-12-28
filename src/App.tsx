@@ -1,0 +1,556 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
+import { signInWithGoogle, signOut, supabase, supabaseConfigured, userAvatar, userDisplayName } from './lib/supabase';
+import { demoPosts, demoProducts, demoStore, DEMO_MODEL_CREDIT } from './lib/demo';
+import type { CartItem, Post, Product, Store } from './lib/types';
+import { brl, SEGMENT_LABELS } from './lib/types';
+import Feed from './components/Feed';
+const OwnerPanel = lazy(() => import('./components/OwnerPanel'));
+import SceneCanvas, { SIDES, type SideKey } from './components/SceneCanvas';
+import CameraTable, { requestCameraStream } from './components/CameraTable';
+import { IconBag, IconCube, IconGoogle, IconMenu, IconPlay, IconRotateL, IconRotateR, IconX } from './components/icons';
+
+type View = 'feed' | 'catalogo' | '3d' | 'pedido' | 'painel';
+
+function readParams() {
+  const params = new URLSearchParams(window.location.search);
+  const loja = params.get('loja');
+  const mesaRaw = params.get('mesa');
+  const mesa = mesaRaw ? parseInt(mesaRaw, 10) : null;
+  return { loja, mesa: mesa && mesa >= 1 && mesa <= 999 ? mesa : null };
+}
+
+export default function App() {
+  const [{ loja: lojaParam, mesa: mesaParam }] = useState(readParams);
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(!supabaseConfigured);
+  const [store, setStore] = useState<Store | null>(null);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [posts, setPosts] = useState<Post[]>([]);
+  const [demoMode, setDemoMode] = useState(!supabaseConfigured);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [view, setView] = useState<View>('feed');
+  const [category, setCategory] = useState('Tudo');
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [selected3d, setSelected3d] = useState<Product | null>(null);
+  const [sides, setSides] = useState<SideKey[]>([]);
+  const [scale3d, setScale3d] = useState(1);
+  const [spin, setSpin] = useState(0);
+  const [modelFailed, setModelFailed] = useState(false);
+  const [camera, setCamera] = useState<{ stream: Promise<MediaStream> } | null>(null);
+  const [loginSheet, setLoginSheet] = useState<null | 'cliente' | 'dono'>(null);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [customerName, setCustomerName] = useState('');
+  const [tableNumber, setTableNumber] = useState<number | null>(mesaParam);
+  const [orderMessage, setOrderMessage] = useState<string | null>(null);
+  const [sendingOrder, setSendingOrder] = useState(false);
+  const [allStores, setAllStores] = useState<Store[]>([]);
+
+  // Sessão Google (Supabase Auth)
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.auth.getSession().then(({ data }) => {
+      setUser(data.session?.user ?? null);
+      setAuthReady(true);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
+      setAuthReady(true);
+    });
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  // Carrega a loja do link (?loja=slug). Sem Supabase ou loja inexistente:
+  // demonstração local claramente rotulada.
+  const loadStore = useCallback(async (slug: string | null) => {
+    if (!supabase) {
+      setStore(demoStore);
+      setProducts(demoProducts);
+      setPosts(demoPosts);
+      setDemoMode(true);
+      return;
+    }
+    if (!slug) {
+      const { data } = await supabase.from('stores').select('*').order('created_at').limit(50);
+      const list = (data ?? []) as Store[];
+      setAllStores(list);
+      if (list.length === 1) {
+        await loadStore(list[0].slug);
+        return;
+      }
+      if (list.length === 0) {
+        setStore(demoStore);
+        setProducts(demoProducts);
+        setPosts(demoPosts);
+        setDemoMode(true);
+        setLoadError('Nenhuma loja criada ainda neste banco. Mostrando a loja de demonstração — entre com o Google e crie a sua no painel do dono.');
+      }
+      return;
+    }
+    const { data: storeRow, error } = await supabase
+      .from('stores').select('*').eq('slug', slug).maybeSingle();
+    if (error || !storeRow) {
+      setStore(demoStore);
+      setProducts(demoProducts);
+      setPosts(demoPosts);
+      setDemoMode(true);
+      setLoadError(`A loja "${slug}" ainda não existe neste banco. Mostrando a demonstração.`);
+      return;
+    }
+    const found = storeRow as Store;
+    setStore(found);
+    setDemoMode(false);
+    setLoadError(null);
+    const [p, f] = await Promise.all([
+      supabase.from('products').select('*').eq('store_id', found.id).eq('active', true).order('sort_order'),
+      supabase.from('posts').select('*').eq('store_id', found.id).order('created_at', { ascending: false }).limit(60),
+    ]);
+    setProducts((p.data ?? []) as Product[]);
+    setPosts((f.data ?? []) as Post[]);
+  }, []);
+
+  useEffect(() => { void loadStore(lojaParam); }, [loadStore, lojaParam]);
+
+  const labels = SEGMENT_LABELS[store?.segment ?? 'alimentacao'];
+  const categories = useMemo(
+    () => ['Tudo', ...Array.from(new Set(products.map((p) => p.category)))],
+    [products],
+  );
+  const visibleProducts = category === 'Tudo' ? products : products.filter((p) => p.category === category);
+  const cartCount = cart.reduce((sum, i) => sum + i.quantity, 0);
+  const cartTotal = cart.reduce((sum, i) => sum + i.product.price_cents * i.quantity, 0);
+  const product3d = selected3d && products.some((p) => p.id === selected3d.id)
+    ? selected3d
+    : products.find((p) => p.model_url) ?? products[0] ?? null;
+
+  const sideProduct = useCallback((key: SideKey): Product | null => {
+    const side = SIDES.find((s) => s.key === key)!;
+    return products.find((p) => p.name.toLowerCase().includes(side.search)) ?? null;
+  }, [products]);
+
+  const sidesTotal = sides.reduce((sum, key) => {
+    const p = sideProduct(key);
+    return sum + (p ? p.price_cents : SIDES.find((s) => s.key === key)!.fallbackPrice);
+  }, 0);
+
+  const addToCart = useCallback((product: Product, qty = 1) => {
+    setCart((prev) => {
+      const existing = prev.find((i) => i.product.id === product.id);
+      if (existing) {
+        return prev.map((i) => i.product.id === product.id ? { ...i, quantity: i.quantity + qty } : i);
+      }
+      return [...prev, { product, quantity: qty }];
+    });
+  }, []);
+
+  const toggleSide = (key: SideKey) =>
+    setSides((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+
+  const open3d = (product: Product) => {
+    setSelected3d(product);
+    setModelFailed(false);
+    setView('3d');
+  };
+
+  const requireLogin = (who: 'cliente' | 'dono' = 'cliente') => {
+    setLoginError(null);
+    setLoginSheet(who);
+  };
+
+  const doGoogleLogin = async () => {
+    const { error } = await signInWithGoogle();
+    if (error) setLoginError(error);
+    // Sem erro: o navegador redireciona para o Google e volta logado.
+  };
+
+  const openOwnerPanel = () => {
+    if (!supabaseConfigured) { requireLogin('dono'); return; }
+    if (!user) { requireLogin('dono'); return; }
+    setView('painel');
+  };
+
+  const addSceneToOrder = () => {
+    if (!product3d) return;
+    addToCart(product3d);
+    sides.forEach((key) => {
+      const p = sideProduct(key);
+      if (p && p.id !== product3d.id) addToCart(p);
+    });
+    setCamera(null);
+    setView('pedido');
+  };
+
+  const sendTableOrder = async () => {
+    if (!store || cart.length === 0) return;
+    if (demoMode || !supabase) {
+      setOrderMessage(
+        `Demonstração: pedido ${tableNumber ? `da Mesa ${tableNumber} ` : ''}registrado só nesta tela (${brl(cartTotal)}). ` +
+        'Com o Supabase configurado, ele cai no painel do dono identificado pela mesa.',
+      );
+      setCart([]);
+      return;
+    }
+    setSendingOrder(true);
+    setOrderMessage(null);
+    // Preço/total são calculados no servidor (função create_order).
+    const { error } = await supabase.rpc('create_order', {
+      p_store_slug: store.slug,
+      p_table_number: tableNumber,
+      p_customer_name: customerName.trim() || (user ? userDisplayName(user) : null),
+      p_items: cart.map((i) => ({ product_id: i.product.id, quantity: i.quantity })),
+    });
+    setSendingOrder(false);
+    if (error) {
+      setOrderMessage(`Não consegui enviar: ${error.message}`);
+      return;
+    }
+    setOrderMessage(
+      tableNumber
+        ? `Pedido enviado para a cozinha · Mesa ${tableNumber}. Total ${brl(cartTotal)}.`
+        : `Pedido enviado. Total ${brl(cartTotal)}.`,
+    );
+    setCart([]);
+  };
+
+  const whatsappLink = () => {
+    if (!store?.whatsapp) return null;
+    const lines = cart.map((i) => `${i.quantity}x ${i.product.name} — ${brl(i.product.price_cents * i.quantity)}`);
+    const text = [
+      `Olá, ${store.name}! Quero pedir pelo AEL 3D:`,
+      ...lines,
+      `Total: ${brl(cartTotal)}`,
+      tableNumber ? `Mesa ${tableNumber}` : '',
+      customerName.trim() ? `Nome: ${customerName.trim()}` : '',
+    ].filter(Boolean).join('\n');
+    return `https://wa.me/${store.whatsapp}?text=${encodeURIComponent(text)}`;
+  };
+
+  const initials = (store?.name ?? 'AEL')
+    .split(' ').slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+
+  // Seletor de lojas (link sem ?loja= e mais de uma loja no banco)
+  if (supabaseConfigured && !lojaParam && allStores.length > 1 && !store) {
+    return (
+      <div className="app">
+        <div className="section">
+          <h2>AEL 3D</h2>
+          <p className="muted">Escolha a loja:</p>
+          <div className="stack" style={{ padding: 0 }}>
+            {allStores.map((s) => (
+              <a key={s.id} className="btn" href={`/?loja=${s.slug}`}>{s.name}</a>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="store-id">
+          {store?.logo_url
+            ? <img className="store-logo" src={store.logo_url} alt={store.name} />
+            : <span className="store-logo">{initials}</span>}
+          <div style={{ minWidth: 0 }}>
+            <div className="store-name">{store?.name ?? 'AEL 3D'}</div>
+            <div className="store-sub">AEL 3D{demoMode ? ' · demonstração' : ''}</div>
+          </div>
+        </div>
+        {tableNumber && <span className="badge table">Mesa {tableNumber}</span>}
+        {user ? (
+          <>
+            <button className="btn small" onClick={openOwnerPanel}>Painel do dono</button>
+            {userAvatar(user)
+              ? <img className="avatar" src={userAvatar(user)!} alt={userDisplayName(user)} title={userDisplayName(user)} />
+              : <span className="store-logo" style={{ width: 34, height: 34, borderRadius: '50%', fontSize: 13 }}>{userDisplayName(user).slice(0, 1)}</span>}
+            <button className="btn small ghost" onClick={() => void signOut()}>Sair</button>
+          </>
+        ) : (
+          <>
+            <button className="btn small" onClick={() => requireLogin('cliente')}>
+              <IconGoogle size={16} /> Entrar
+            </button>
+            <button className="btn small ghost" onClick={openOwnerPanel}>Sou o dono</button>
+          </>
+        )}
+      </header>
+
+      {!supabaseConfigured && (
+        <div className="notice">
+          <strong>Modo demonstração.</strong> O login Google ainda não está configurado
+          neste endereço: falta criar o projeto no Supabase, ativar o Google e preencher
+          as variáveis (passo a passo no README). Nada aqui é login simulado.
+        </div>
+      )}
+      {loadError && supabaseConfigured && <div className="notice">{loadError}</div>}
+
+      <main>
+        {view === 'painel' && user && supabaseConfigured ? (
+          <Suspense fallback={<div className="section"><p className="muted">Abrindo o painel…</p></div>}>
+          <OwnerPanel
+            user={user}
+            currentStore={demoMode ? null : store}
+            onStoreChanged={(s) => { void loadStore(s.slug); }}
+            onClose={() => setView('feed')}
+          />
+          </Suspense>
+        ) : view === 'feed' && store ? (
+          <Feed
+            store={store}
+            posts={posts}
+            products={products}
+            user={user}
+            demoMode={demoMode}
+            onRequireLogin={() => requireLogin('cliente')}
+            onOpen3d={open3d}
+            onAddToCart={(p) => { addToCart(p); setView('pedido'); }}
+          />
+        ) : view === 'catalogo' ? (
+          <div>
+            <div className="section" style={{ paddingBottom: 4 }}>
+              <h2>{labels.catalog}</h2>
+            </div>
+            <div className="chips">
+              {categories.map((c) => (
+                <button key={c} className={`chip${category === c ? ' on' : ''}`} onClick={() => setCategory(c)}>{c}</button>
+              ))}
+            </div>
+            <div className="grid">
+              {visibleProducts.map((p) => (
+                <article className="card" key={p.id}>
+                  {p.image_url && <img src={p.image_url} alt={p.name} loading="lazy" />}
+                  <div className="card-body">
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <span className="name">{p.name}</span>
+                      {p.model_url && <span className="tag3d">3D</span>}
+                    </div>
+                    {p.description && <div className="desc">{p.description}</div>}
+                    <div className="card-row">
+                      <span className="price">{brl(p.price_cents)}</span>
+                      <span style={{ display: 'flex', gap: 8 }}>
+                        <button className="btn small" onClick={() => open3d(p)} aria-label={`Ver ${p.name} em 3D`}>
+                          <IconCube size={16} /> 3D
+                        </button>
+                        <button className="add-btn" onClick={() => addToCart(p)} aria-label={`Adicionar ${p.name}`}>+</button>
+                      </span>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+            {visibleProducts.length === 0 && <p className="muted section">Nenhum item nesta categoria ainda.</p>}
+          </div>
+        ) : view === '3d' ? (
+          <div>
+            <div className="section" style={{ paddingBottom: 8 }}>
+              <h2>Produto em 3D na mesa</h2>
+              <p className="muted">Escolha o item, gire com o dedo e veja na sua mesa pela câmera.</p>
+            </div>
+            <div className="chips">
+              {products.map((p) => (
+                <button
+                  key={p.id}
+                  className={`chip${product3d?.id === p.id ? ' on' : ''}`}
+                  onClick={() => { setSelected3d(p); setModelFailed(false); }}
+                >
+                  {p.name}
+                </button>
+              ))}
+            </div>
+            {product3d && (
+              <>
+                <div className="viewer">
+                  {modelFailed && product3d.image_url ? (
+                    <img className="fallback-img" src={product3d.image_url} alt={product3d.name} />
+                  ) : (
+                    <SceneCanvas
+                      product={product3d}
+                      sides={sides}
+                      scale={scale3d}
+                      spin={spin}
+                      onModelError={() => setModelFailed(true)}
+                    />
+                  )}
+                  <div className="viewer-hint">
+                    {product3d.name} · {brl(product3d.price_cents)} · arraste para girar
+                  </div>
+                </div>
+                <div className="chips" style={{ paddingTop: 12 }}>
+                  {SIDES.map((s) => (
+                    <button key={s.key} className={`chip${sides.includes(s.key) ? ' on' : ''}`} onClick={() => toggleSide(s.key)}>
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="controls-row">
+                  <button className="btn small" onClick={() => setSpin((v) => v - 1)}><IconRotateL /> Girar</button>
+                  <button className="btn small" onClick={() => setScale3d((v) => Math.max(0.65, +(v - 0.12).toFixed(2)))}>Menor</button>
+                  <button className="btn small" onClick={() => setScale3d((v) => Math.min(1.55, +(v + 0.12).toFixed(2)))}>Maior</button>
+                  <button className="btn small" onClick={() => setSpin((v) => v + 1)}>Girar <IconRotateR /></button>
+                </div>
+                <div className="stack" style={{ marginTop: 14 }}>
+                  <button
+                    className="btn cta"
+                    onClick={() => {
+                      // getUserMedia direto neste toque, antes de qualquer outra coisa.
+                      const stream = requestCameraStream();
+                      setCamera({ stream });
+                    }}
+                  >
+                    Abrir câmera e colocar na mesa
+                  </button>
+                  <button className="btn" onClick={addSceneToOrder}>
+                    Adicionar ao pedido · {brl(product3d.price_cents + sidesTotal)}
+                  </button>
+                </div>
+                {demoMode && <p className="credit">{DEMO_MODEL_CREDIT} · cada loja usa o modelo escaneado do produto real dela</p>}
+              </>
+            )}
+          </div>
+        ) : view === 'pedido' ? (
+          <div>
+            <div className="section" style={{ paddingBottom: 4 }}>
+              <h2>Seu pedido</h2>
+              {tableNumber
+                ? <p className="muted">Você está na <strong>Mesa {tableNumber}</strong> (veio do QR Code da mesa).</p>
+                : <p className="muted">Sem mesa identificada. Se estiver no local, leia o QR Code da sua mesa.</p>}
+            </div>
+            {orderMessage && <div className="notice">{orderMessage}</div>}
+            {cart.length === 0 ? (
+              <div className="section">
+                <p className="muted">Pedido vazio por enquanto.</p>
+                <button className="btn primary" onClick={() => setView('catalogo')}>Ver {labels.catalog.toLowerCase()}</button>
+              </div>
+            ) : (
+              <>
+                {cart.map((item) => (
+                  <div className="cart-item" key={item.product.id}>
+                    {item.product.image_url && <img src={item.product.image_url} alt="" />}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 700 }}>{item.product.name}</div>
+                      <div className="muted">{brl(item.product.price_cents)} cada</div>
+                    </div>
+                    <div className="qty">
+                      <button
+                        aria-label="Diminuir"
+                        onClick={() => setCart((prev) => prev
+                          .map((i) => i.product.id === item.product.id ? { ...i, quantity: i.quantity - 1 } : i)
+                          .filter((i) => i.quantity > 0))}
+                      >−</button>
+                      <strong>{item.quantity}</strong>
+                      <button aria-label="Aumentar" onClick={() => addToCart(item.product)}>+</button>
+                    </div>
+                    <strong style={{ minWidth: 76, textAlign: 'right' }}>{brl(item.product.price_cents * item.quantity)}</strong>
+                  </div>
+                ))}
+                <div className="total-row"><span>Total</span><span>{brl(cartTotal)}</span></div>
+                <div className="stack">
+                  <div>
+                    <label style={{ marginTop: 0 }}>Seu nome (opcional{user ? ` — logado como ${userDisplayName(user)}` : ''})</label>
+                    <input value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="Como te chamamos?" maxLength={80} />
+                  </div>
+                  <div>
+                    <label>Número da mesa (se estiver no local)</label>
+                    <input
+                      inputMode="numeric"
+                      value={tableNumber ?? ''}
+                      onChange={(e) => {
+                        const n = parseInt(e.target.value, 10);
+                        setTableNumber(Number.isNaN(n) ? null : Math.min(999, Math.max(1, n)));
+                      }}
+                      placeholder="Ex.: 4"
+                    />
+                  </div>
+                  <button className="btn cta" disabled={sendingOrder} onClick={() => void sendTableOrder()}>
+                    {sendingOrder ? 'Enviando…' : labels.tableOrder}
+                  </button>
+                  {whatsappLink() ? (
+                    <a className="btn" href={whatsappLink()!} target="_blank" rel="noreferrer">
+                      Pedir pelo WhatsApp
+                    </a>
+                  ) : (
+                    <p className="muted">WhatsApp da loja ainda não cadastrado no painel do dono.</p>
+                  )}
+                  {!user && supabaseConfigured && (
+                    <button className="btn google" onClick={() => requireLogin('cliente')}>
+                      <IconGoogle /> Entrar com Google (opcional)
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        ) : null}
+      </main>
+
+      <nav className="bottomnav" aria-label="Navegação do app">
+        <button className={`navitem${view === 'feed' ? ' on' : ''}`} onClick={() => setView('feed')}>
+          <IconPlay /> Vídeos
+        </button>
+        <button className={`navitem${view === 'catalogo' ? ' on' : ''}`} onClick={() => setView('catalogo')}>
+          <IconMenu /> {labels.catalog}
+        </button>
+        <button className="nav3d" onClick={() => setView('3d')} aria-label="Produto em 3D na mesa">
+          <span><IconCube size={24} /><br />3D</span>
+        </button>
+        <button className={`navitem${view === 'pedido' ? ' on' : ''}`} onClick={() => setView('pedido')}>
+          <IconBag /> Pedido
+          {cartCount > 0 && <span className="count">{cartCount}</span>}
+        </button>
+        <button className={`navitem${view === 'painel' ? ' on' : ''}`} onClick={openOwnerPanel}>
+          <IconCube size={22} /> Dono
+        </button>
+      </nav>
+
+      {camera && product3d && (
+        <CameraTable
+          product={product3d}
+          sides={sides}
+          onToggleSide={toggleSide}
+          totalCents={product3d.price_cents + sidesTotal}
+          onAddToOrder={addSceneToOrder}
+          onClose={() => setCamera(null)}
+          initialStream={camera.stream}
+        />
+      )}
+
+      {loginSheet && (
+        <div className="sheet-backdrop" onClick={() => setLoginSheet(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3>{loginSheet === 'dono' ? 'Entrar como dono da loja' : 'Entrar no AEL 3D'}</h3>
+              <button className="round-btn" style={{ background: 'var(--surface-2)' }} onClick={() => setLoginSheet(null)} aria-label="Fechar">
+                <IconX size={18} />
+              </button>
+            </div>
+            {supabaseConfigured ? (
+              <>
+                <p className="muted">
+                  {loginSheet === 'dono'
+                    ? 'Entre com a conta Google da sua loja. O painel só abre para o dono da loja: outra pessoa logada no Google não entra no seu painel.'
+                    : 'Entre com o Google para curtir, comentar e se identificar no pedido. Navegar e pedir sem login continua possível.'}
+                </p>
+                {loginError && <div className="notice error" style={{ margin: '10px 0' }}>{loginError}</div>}
+                <button className="btn google" style={{ width: '100%', marginTop: 14, padding: 14 }} onClick={() => void doGoogleLogin()}>
+                  <IconGoogle /> Continuar com Google
+                </button>
+                {!authReady && <p className="muted">Verificando sessão…</p>}
+              </>
+            ) : (
+              <>
+                <p className="muted">
+                  O login com Google é de verdade neste código, mas ainda falta configurar
+                  as contas: criar o projeto no Supabase, ativar o provedor Google e
+                  preencher as variáveis de ambiente. O passo a passo completo está no
+                  README do projeto. Sem isso, nenhum botão aqui finge que logou.
+                </p>
+                {loginError && <div className="notice error" style={{ margin: '10px 0' }}>{loginError}</div>}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
