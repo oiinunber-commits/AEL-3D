@@ -104,7 +104,7 @@ export default function CustomerAccount({
     const [ordersRes, favRes, commentsRes, likesRes, profileRes] = await Promise.all([
       supabase
         .from('orders')
-        .select('id,store_id,customer_id,customer_name,table_number,status,total_cents,created_at,stores(name,slug),order_items(id,product_id,name_snapshot,price_cents_snapshot,quantity)')
+        .select('id,store_id,customer_id,customer_name,table_number,status,total_cents,created_at,stores(name,slug),order_items(id,product_id,name_snapshot,price_cents_snapshot,quantity,customization)')
         .eq('customer_id', user.id)
         .order('created_at', { ascending: false })
         .limit(50),
@@ -362,7 +362,7 @@ export default function CustomerAccount({
           <div className="account-order-items">
             {(order.order_items ?? []).map((item) => (
               <div className="account-order-item" key={item.id}>
-                <span>{item.quantity}x {item.name_snapshot}</span>
+                <span>{item.quantity}x {item.name_snapshot}{item.customization ? ` (${item.customization})` : ''}</span>
                 <span>{brl(item.price_cents_snapshot * item.quantity)}</span>
               </div>
             ))}

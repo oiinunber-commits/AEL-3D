@@ -117,6 +117,7 @@ create table if not exists public.products (
   model_url text check (char_length(model_url) <= 500), -- GLB do produto escaneado
   real_size_cm numeric(5,1) check (real_size_cm is null or real_size_cm between 1 and 200),
   ingredients text check (char_length(ingredients) <= 500), -- separados por vírgula
+  extras text check (char_length(extras) <= 500), -- "Nome:centavos;Nome:centavos"
   active boolean not null default true,
   sort_order integer not null default 0,
   created_at timestamptz not null default now()
@@ -135,6 +136,12 @@ alter table public.products
 alter table public.products
   add column if not exists ingredients text
     check (char_length(ingredients) <= 500);
+
+-- Extras que o cliente pode adicionar ("Bacon:600;Queijo extra:400";
+-- sem preço = "Nome", cobrado na loja). RLS de products já cobre.
+alter table public.products
+  add column if not exists extras text
+    check (char_length(extras) <= 500);
 
 -- ---------------------------------------------------------------------
 -- Feed de vídeos do dono
@@ -204,13 +211,21 @@ create table if not exists public.order_items (
   product_id uuid references public.products (id) on delete set null,
   name_snapshot text not null,
   price_cents_snapshot integer not null check (price_cents_snapshot >= 0),
-  quantity integer not null check (quantity between 1 and 50)
+  quantity integer not null check (quantity between 1 and 50),
+  customization text check (char_length(customization) <= 300) -- "sem picles, +bacon"
 );
+
+alter table public.order_items
+  add column if not exists customization text
+    check (char_length(customization) <= 300);
 
 create index if not exists order_items_order_idx on public.order_items (order_id);
 
 -- Cria o pedido calculando tudo a partir do catálogo salvo.
--- p_items: [{"product_id": "...", "quantity": 2}, ...]
+-- p_items: [{"product_id": "...", "quantity": 2,
+--            "customization": {"removed": ["Picles"], "extras": ["Bacon"]}}]
+-- Personalização é validada contra ingredientes/extras cadastrados e o
+-- preço dos extras vem do cadastro — o cliente não inventa preço.
 -- Funciona sem login (cliente da mesa) e logado (grava customer_id).
 -- Devolve {"order_id": ..., "tracking_token": ...} para acompanhamento.
 drop function if exists public.create_order(text, integer, text, jsonb);
@@ -234,6 +249,15 @@ declare
   v_product public.products%rowtype;
   v_qty integer;
   v_count integer := 0;
+  v_custom jsonb;
+  v_removed text[];
+  v_extras text[];
+  v_note text;
+  v_unit_price integer;
+  v_extra_name text;
+  v_extra_part text;
+  v_extra_price integer;
+  v_found_extra boolean;
 begin
   select * into v_store from public.stores where slug = p_store_slug;
   if not found then
@@ -266,9 +290,59 @@ begin
     if not found then
       raise exception 'Produto inválido para esta loja.';
     end if;
-    insert into public.order_items (order_id, product_id, name_snapshot, price_cents_snapshot, quantity)
-    values (v_order_id, v_product.id, v_product.name, v_product.price_cents, v_qty);
-    v_total := v_total + v_product.price_cents * v_qty;
+
+    -- Personalização: tirar ingrediente / adicionar extra.
+    v_custom := v_item -> 'customization';
+    v_removed := '{}';
+    v_extras := '{}';
+    v_note := null;
+    v_unit_price := v_product.price_cents;
+    if v_custom is not null and jsonb_typeof(v_custom) = 'object' then
+      if jsonb_typeof(v_custom -> 'removed') = 'array' then
+        select coalesce(array_agg(left(x, 60)), '{}') into v_removed
+          from jsonb_array_elements_text(v_custom -> 'removed') as x;
+      end if;
+      if jsonb_typeof(v_custom -> 'extras') = 'array' then
+        select coalesce(array_agg(left(x, 60)), '{}') into v_extras
+          from jsonb_array_elements_text(v_custom -> 'extras') as x;
+      end if;
+      if coalesce(array_length(v_removed, 1), 0) > 12
+         or coalesce(array_length(v_extras, 1), 0) > 12 then
+        raise exception 'Personalização com itens demais.';
+      end if;
+      -- Ingrediente tirado precisa existir no cadastro do produto.
+      foreach v_extra_name in array v_removed loop
+        if not exists (
+          select 1 from unnest(string_to_array(coalesce(v_product.ingredients, ''), ',')) as ing
+           where lower(trim(ing)) = lower(trim(v_extra_name))
+        ) then
+          raise exception 'Ingrediente inválido para este produto.';
+        end if;
+      end loop;
+      -- Extra precisa estar cadastrado; preço vem do cadastro.
+      foreach v_extra_name in array v_extras loop
+        v_found_extra := false;
+        foreach v_extra_part in array string_to_array(coalesce(v_product.extras, ''), ';') loop
+          if lower(trim(split_part(v_extra_part, ':', 1))) = lower(trim(v_extra_name)) then
+            v_found_extra := true;
+            v_extra_price := nullif(trim(split_part(v_extra_part, ':', 2)), '')::integer;
+            v_unit_price := v_unit_price + coalesce(v_extra_price, 0);
+          end if;
+        end loop;
+        if not v_found_extra then
+          raise exception 'Extra inválido para este produto.';
+        end if;
+      end loop;
+      select nullif(string_agg(part, ', ' order by ord), '') into v_note from (
+        select 'sem ' || lower(trim(x)) as part, 1 as ord from unnest(v_removed) as x
+        union all
+        select '+' || lower(trim(x)), 2 from unnest(v_extras) as x
+      ) parts;
+    end if;
+
+    insert into public.order_items (order_id, product_id, name_snapshot, price_cents_snapshot, quantity, customization)
+    values (v_order_id, v_product.id, v_product.name, v_unit_price, v_qty, left(v_note, 300));
+    v_total := v_total + v_unit_price * v_qty;
     v_count := v_count + 1;
   end loop;
 
@@ -324,7 +398,8 @@ begin
       select jsonb_agg(jsonb_build_object(
         'name', oi.name_snapshot,
         'quantity', oi.quantity,
-        'price_cents', oi.price_cents_snapshot
+        'price_cents', oi.price_cents_snapshot,
+        'customization', oi.customization
       ) order by oi.id)
       from public.order_items oi where oi.order_id = v_order.id
     ), '[]'::jsonb)

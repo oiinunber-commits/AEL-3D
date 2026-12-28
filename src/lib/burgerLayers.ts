@@ -123,9 +123,17 @@ const DEFAULT_LAYERS: BurgerLayer[] = [
  */
 export function burgerLayers(
   product: Pick<Product, 'name' | 'description' | 'ingredients'>,
+  removed: string[] = [],
+  extraNames: string[] = [],
 ): BurgerLayer[] {
-  const ingredients = productIngredients(product);
-  if (ingredients.length === 0) return DEFAULT_LAYERS;
+  const removedSet = new Set(removed.map(norm));
+  const allIngredients = productIngredients(product);
+  const ingredients = allIngredients.filter((ing) => !removedSet.has(norm(ing)));
+  if (allIngredients.length === 0 && extraNames.length === 0) return DEFAULT_LAYERS;
+  // Pão tirado pelo cliente: sem camada de pão (não volta o padrão).
+  const breadRemoved = allIngredients.some(
+    (ing) => removedSet.has(norm(ing)) && kindOf(ing) === 'pao',
+  );
 
   const layers: BurgerLayer[] = [];
   let breadLabel: string | null = null;
@@ -146,11 +154,19 @@ export function burgerLayers(
     layers.splice(meatIndex + 1, 0, layer('carne', layers[meatIndex].label));
   }
 
+  // Extras escolhidos viram camada própria, rotulada com "+".
+  for (const extra of extraNames) {
+    const kind = kindOf(extra);
+    layers.push(layer(kind === 'pao' ? 'generico' : kind, `+ ${extra}`));
+  }
+
   layers.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]);
   const bread = breadLabel ?? 'Pão brioche';
   return [
-    layer('pao-topo', bread),
+    ...(breadRemoved ? [] : [layer('pao-topo', bread)]),
     ...layers.slice(0, 8),
-    layer('pao-base', `Base do ${norm(bread).includes('pao') ? 'pão' : bread.toLowerCase()}`),
+    ...(breadRemoved
+      ? []
+      : [layer('pao-base', `Base do ${norm(bread).includes('pao') ? 'pão' : bread.toLowerCase()}`)]),
   ];
 }

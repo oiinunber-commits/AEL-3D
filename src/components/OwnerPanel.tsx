@@ -99,6 +99,7 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
   const [pCategory, setPCategory] = useState('Destaques');
   const [pDesc, setPDesc] = useState('');
   const [pIngredients, setPIngredients] = useState('');
+  const [pExtras, setPExtras] = useState('');
   const [pImage, setPImage] = useState('');
   const [pModel, setPModel] = useState('');
   const [pRealSize, setPRealSize] = useState('');
@@ -142,7 +143,7 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
     if (!supabase || !store) return;
     const [o, p, f] = await Promise.all([
       supabase.from('orders')
-        .select('id,store_id,customer_name,table_number,status,total_cents,created_at,order_items(id,name_snapshot,price_cents_snapshot,quantity)')
+        .select('id,store_id,customer_name,table_number,status,total_cents,created_at,order_items(id,name_snapshot,price_cents_snapshot,quantity,customization)')
         .eq('store_id', store.id).order('created_at', { ascending: false }).limit(100),
       supabase.from('products').select('*').eq('store_id', store.id).order('sort_order'),
       supabase.from('posts').select('*').eq('store_id', store.id).order('created_at', { ascending: false }),
@@ -298,6 +299,16 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
       fail('Tamanho real inválido: informe a largura/diâmetro em cm (ex.: 12 para um hambúrguer), ou deixe vazio.');
       return;
     }
+    // Extras em linguagem simples ("Bacon 6,00; Ovo 3,00; Molho extra")
+    // viram o formato guardado "Bacon:600;Ovo:300;Molho extra".
+    // Sem preço escrito, fica sem preço — o app não inventa valor.
+    const extrasStored = pExtras.split(';').map((part) => part.trim()).filter(Boolean)
+      .map((part) => {
+        const m = part.match(/^(.*?)\s+(\d+(?:[.,]\d{1,2})?)$/);
+        if (!m) return part.slice(0, 60);
+        const cents = Math.round(parseFloat(m[2].replace(',', '.')) * 100);
+        return `${m[1].trim().slice(0, 60)}:${cents}`;
+      }).join(';').slice(0, 500);
     setBusy(true);
     const { error: err } = await supabase.from('products').insert({
       store_id: store.id,
@@ -305,6 +316,7 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
       description: pDesc.trim() || null,
       // Só envia se preenchido: banco antigo sem a coluna continua aceitando.
       ...(pIngredients.trim() ? { ingredients: pIngredients.trim().slice(0, 500) } : {}),
+      ...(extrasStored ? { extras: extrasStored } : {}),
       category: pCategory.trim() || 'Destaques',
       price_cents: price,
       image_url: pImage.trim() || null,
@@ -314,7 +326,7 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
     });
     setBusy(false);
     if (err) { fail(err.message); return; }
-    setPName(''); setPPrice(''); setPDesc(''); setPIngredients(''); setPImage(''); setPModel(''); setPRealSize('');
+    setPName(''); setPPrice(''); setPDesc(''); setPIngredients(''); setPExtras(''); setPImage(''); setPModel(''); setPRealSize('');
     flash('Produto adicionado ao catálogo.');
     void loadStoreData();
   };
@@ -761,7 +773,7 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
               </p>
               {(order.order_items ?? []).map((item) => (
                 <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, padding: '3px 0' }}>
-                  <span>{item.quantity}× {item.name_snapshot}</span>
+                  <span>{item.quantity}× {item.name_snapshot}{item.customization ? <span style={{ color: 'var(--accent)', fontWeight: 750 }}> ({item.customization})</span> : null}</span>
                   <span>{brl(item.price_cents_snapshot * item.quantity)}</span>
                 </div>
               ))}
@@ -796,7 +808,10 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
             <input value={pDesc} onChange={(e) => setPDesc(e.target.value)} />
             <label>Ingredientes (separados por vírgula, opcional)</label>
             <input value={pIngredients} onChange={(e) => setPIngredients(e.target.value)} placeholder="Ex.: Pão brioche, Carne, Queijo, Bacon" maxLength={500} />
-            <p className="muted" style={{ marginTop: 6 }}>Aparecem em chips na tela do produto em 3D.</p>
+            <p className="muted" style={{ marginTop: 6 }}>Aparecem em chips na tela do produto em 3D. O cliente pode tocar para tirar um ingrediente (ex.: sem picles).</p>
+            <label>Extras que o cliente pode adicionar (opcional)</label>
+            <input value={pExtras} onChange={(e) => setPExtras(e.target.value)} placeholder="Ex.: Bacon 6,00; Queijo extra 4,00; Ovo 3,00" maxLength={500} />
+            <p className="muted" style={{ marginTop: 6 }}>Separe com ponto e vírgula e escreva o preço de cada extra. Extra sem preço aparece como "preço na loja".</p>
             <label>Foto do produto (enviar arquivo ou colar link)</label>
             <input type="file" accept="image/*" onChange={async (e) => {
               const f = e.target.files?.[0]; if (!f) return;

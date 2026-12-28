@@ -30,6 +30,11 @@ export interface ExplodedBurger {
   layers: ExplodedLayerObject[];
   /** Centro vertical da pilha explodida (para a câmera enquadrar). */
   centerY: number;
+  /** Altura total da pilha explodida (base da camada de baixo ao topo). */
+  height: number;
+  /** Y do ponto mais baixo / mais alto da pilha explodida. */
+  bottomY: number;
+  topY: number;
 }
 
 const THICKNESS: Record<BurgerLayerKind, number> = {
@@ -38,11 +43,11 @@ const THICKNESS: Record<BurgerLayerKind, number> = {
   tomate: 0.075,
   picles: 0.05,
   cebola: 0.06,
-  queijo: 0.16,
+  queijo: 0.13,
   bacon: 0.07,
   ovo: 0.11,
-  carne: 0.17,
-  molho: 0.05,
+  carne: 0.16,
+  molho: 0.04,
   generico: 0.07,
   'pao-base': 0.19,
 };
@@ -289,62 +294,89 @@ export function buildExplodedBurger(
         break;
       }
       case 'queijo': {
-        // Fatia quadrada com os cantos caindo, como na referência.
-        const size = R * 1.62;
-        const geo = new three.PlaneGeometry(size, size, 26, 26);
-        geo.rotateX(-Math.PI / 2);
+        // Fatia quadrada amarela, cantos arredondados e bordas caindo
+        // suaves sobre a carne — sem cones/pontas espetadas.
+        const size = R * 1.58;
+        const half = size / 2;
+        const cornerR = R * 0.22;
+        const geo = new three.PlaneGeometry(size, size, 30, 30);
         const pos = geo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          let x = pos.getX(i);
+          let y = pos.getY(i);
+          // Arredonda os cantos projetando o excesso para o arco do canto.
+          const cx = Math.sign(x) * (half - cornerR);
+          const cy = Math.sign(y) * (half - cornerR);
+          const dx = x - cx;
+          const dy = y - cy;
+          const dCorner = Math.hypot(dx, dy);
+          if (Math.abs(x) > half - cornerR && Math.abs(y) > half - cornerR && dCorner > cornerR) {
+            x = cx + (dx / dCorner) * cornerR;
+            y = cy + (dy / dCorner) * cornerR;
+            pos.setX(i, x);
+            pos.setY(i, y);
+          }
+        }
+        geo.rotateX(-Math.PI / 2);
         for (let i = 0; i < pos.count; i++) {
           const x = pos.getX(i);
           const z = pos.getZ(i);
-          const r = Math.hypot(x, z) / (size / 2);
-          const t = Math.min(1, Math.max(0, (r - 0.42) / 0.85));
-          const droop = 0.19 * t * t * (3 - 2 * t);
-          pos.setY(i, 0.155 - droop + Math.sin(x * 9 + z * 5) * 0.006);
+          // Cai só depois da borda da carne (r > 0,72R), com curva suave
+          // e teto: o canto mais baixo fica rente à base da camada.
+          const r = Math.hypot(x, z) / R;
+          const t = Math.min(1, Math.max(0, (r - 0.72) / 0.55));
+          const droop = 0.115 * t * t * (3 - 2 * t);
+          pos.setY(i, 0.125 - droop + Math.sin(x * 7 + z * 4) * 0.004);
         }
         geo.computeVertexNormals();
         const cheese = new three.Mesh(geo, physical({
-          map: cheeseTex, roughness: 0.18, clearcoat: 0.9,
-          clearcoatRoughness: 0.2, side: three.DoubleSide,
+          map: cheeseTex, roughness: 0.2, clearcoat: 0.85,
+          clearcoatRoughness: 0.22, side: three.DoubleSide,
         }));
-        // Ponta de queijo derretendo e caindo, como na referencia.
-        const tipMat = physical({ color: 0xf59e0b, roughness: 0.16, clearcoat: 0.9, clearcoatRoughness: 0.2 });
-        [[0.62, 0.62], [-0.62, 0.62], [0.62, -0.62], [-0.62, -0.62]].forEach(([fx, fz], i) => {
-          const tip = new three.Mesh(new three.ConeGeometry(0.055, 0.2 + (i % 2) * 0.07, 16), tipMat);
-          tip.rotation.x = Math.PI;
-          tip.position.set(fx * R * 1.18, -0.06, fz * R * 1.18);
-          g.add(tip);
-        });
+        // Verso levemente mais escuro, 1,2 mm abaixo: dá espessura de fatia.
+        const underside = new three.Mesh(geo, physical({
+          color: 0xe8890c, roughness: 0.28, clearcoat: 0.6, side: three.DoubleSide,
+        }));
+        underside.position.y = -0.012;
         cheese.rotation.y = Math.PI / 4 + 0.12;
-        g.add(cheese);
+        underside.rotation.y = cheese.rotation.y;
+        g.add(underside, cheese);
         break;
       }
       case 'carne': {
-        const geo = new three.CylinderGeometry(R * 0.97, R * 0.99, 0.17, 56, 2);
+        // Disco irregular de verdade: raio ondulado por ângulo e altura,
+        // topo levemente irregular — nada de cilindro perfeito.
+        const geo = new three.CylinderGeometry(R * 0.95, R * 0.99, 0.16, 72, 3);
         const pos = geo.attributes.position as THREE.BufferAttribute;
         for (let i = 0; i < pos.count; i++) {
           const x = pos.getX(i);
+          const y = pos.getY(i);
           const z = pos.getZ(i);
           const r = Math.hypot(x, z);
-          if (r > R * 0.5) {
+          if (r > R * 0.4) {
             const a = Math.atan2(z, x);
-            const n = 1 + Math.sin(a * 9 + pos.getY(i) * 22) * 0.018 + Math.sin(a * 23) * 0.012;
+            const n = 1
+              + Math.sin(a * 7 + 1.3) * 0.028
+              + Math.sin(a * 13 + y * 18) * 0.02
+              + Math.sin(a * 29 + 4) * 0.011;
             pos.setX(i, x * n);
             pos.setZ(i, z * n);
+            if (y > 0.07) pos.setY(i, y + Math.sin(a * 11) * 0.008);
           }
         }
         geo.computeVertexNormals();
-        const side = std({ map: pattySideTex, roughness: 0.58 });
-        const top = physical({ map: pattyTopTex, roughness: 0.42, clearcoat: 0.5, clearcoatRoughness: 0.35 });
+        const side = std({ map: pattySideTex, roughness: 0.62 });
+        const top = physical({ map: pattyTopTex, roughness: 0.45, clearcoat: 0.45, clearcoatRoughness: 0.4 });
         const patty = new three.Mesh(geo, [side, top, side]);
-        patty.position.y = 0.085;
+        patty.position.y = 0.08;
         g.add(patty);
-        // Pingos de suco escorrendo, como na referência.
-        const dripMat = physical({ color: 0xb45a12, roughness: 0.12, clearcoat: 1 });
-        [0.5, 2.2, 3.6, 5.3].forEach((a, i) => {
-          const drip = new three.Mesh(new three.SphereGeometry(0.034, 14, 12), dripMat);
-          drip.scale.set(0.75, 2.4 + (i % 3) * 0.7, 0.75);
-          drip.position.set(Math.cos(a) * R * 0.93, -0.035, Math.sin(a) * R * 0.93);
+        // Só três gotinhas arredondadas e discretas na borda inferior,
+        // embutidas na carne — sem pingos pontudos pendurados.
+        const dripMat = physical({ color: 0xa34d10, roughness: 0.15, clearcoat: 0.9 });
+        [0.9, 3.1, 5.0].forEach((a) => {
+          const drip = new three.Mesh(new three.SphereGeometry(0.023, 12, 10), dripMat);
+          drip.scale.set(0.85, 1.3, 0.85);
+          drip.position.set(Math.cos(a) * R * 0.94, 0.012, Math.sin(a) * R * 0.94);
           g.add(drip);
         });
         break;
@@ -424,24 +456,40 @@ export function buildExplodedBurger(
         break;
       }
       case 'molho': {
+        // Camada fina e cremosa: poça achatada de borda ondulada, cor de
+        // molho — nunca um disco grosso marrom igual à carne.
         const t = layer.label.toLowerCase();
-        const color = t.includes('barbecue') ? 0x6b3410
+        const color = t.includes('barbecue') ? 0x7a3d16
           : t.includes('ketchup') ? 0xc22418
             : t.includes('mostarda') ? 0xe8b90f
               : t.includes('maionese') || t.includes('aioli') ? 0xf7ead2
-                : 0xf2a65a;
-        const sauce = new three.Mesh(
-          new three.CylinderGeometry(R * 0.92, R * 0.96, 0.045, 48),
-          physical({ color, roughness: 0.16, clearcoat: 0.9, clearcoatRoughness: 0.2 }),
-        );
-        sauce.position.y = 0.023;
+                : 0xf4a259; // molho da casa: cremoso alaranjado
+        const geo = new three.SphereGeometry(R * 0.9, 56, 20);
+        const pos = geo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i);
+          const z = pos.getZ(i);
+          const r = Math.hypot(x, z);
+          if (r > R * 0.45) {
+            const a = Math.atan2(z, x);
+            const n = 1 + Math.sin(a * 6 + 0.8) * 0.045 + Math.sin(a * 11) * 0.025;
+            pos.setX(i, x * n);
+            pos.setZ(i, z * n);
+          }
+        }
+        geo.computeVertexNormals();
+        const sauce = new three.Mesh(geo, physical({
+          color, roughness: 0.22, clearcoat: 0.85, clearcoatRoughness: 0.25,
+        }));
+        sauce.scale.y = 0.038 / (R * 0.9) * R; // ~0,038 de espessura total
+        sauce.position.y = 0.02;
         g.add(sauce);
-        const dripMat = sauce.material;
-        for (let i = 0; i < 6; i++) {
-          const a = (i / 6) * Math.PI * 2 + 0.7;
-          const drip = new three.Mesh(new three.SphereGeometry(0.032, 12, 10), dripMat);
-          drip.scale.set(0.85, 1.5, 0.85);
-          drip.position.set(Math.cos(a) * R * 0.94, -0.012, Math.sin(a) * R * 0.94);
+        // Escorridinhos curtos e arredondados na borda, sem espeto.
+        for (let i = 0; i < 5; i++) {
+          const a = (i / 5) * Math.PI * 2 + 0.7;
+          const drip = new three.Mesh(new three.SphereGeometry(0.024, 12, 10), sauce.material);
+          drip.scale.set(0.9, 1.45, 0.9);
+          drip.position.set(Math.cos(a) * R * 0.9, 0.006, Math.sin(a) * R * 0.9);
           g.add(drip);
         }
         break;
@@ -471,10 +519,12 @@ export function buildExplodedBurger(
 
   // Pilha de baixo para cima; a lista vem de cima para baixo.
   const bottomUp = [...layers].reverse();
-  const gap = 0.26;
+  // Espaço entre camadas encolhe quando há muitas, para a pilha inteira
+  // caber no quadro sem o lanche virar miniatura.
+  const gap = bottomUp.length <= 6 ? 0.22 : bottomUp.length <= 8 ? 0.19 : 0.15;
   const explodedTotal = bottomUp.reduce((sum, l) => sum + THICKNESS[l.kind], 0)
     + gap * Math.max(0, bottomUp.length - 1);
-  const explodedStart = 0.18;
+  const explodedStart = 0.14;
 
   const group = new three.Group();
   const objects: ExplodedLayerObject[] = [];
@@ -495,5 +545,12 @@ export function buildExplodedBurger(
   });
   group.visible = false;
 
-  return { group, layers: objects, centerY: explodedStart + explodedTotal / 2 };
+  return {
+    group,
+    layers: objects,
+    centerY: explodedStart + explodedTotal / 2,
+    height: explodedTotal,
+    bottomY: explodedStart,
+    topY: explodedStart + explodedTotal,
+  };
 }

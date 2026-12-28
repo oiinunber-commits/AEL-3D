@@ -45,6 +45,7 @@ export const demoProducts: Product[] = [
     name: 'Brasa Smash Duplo',
     description: 'Dois smash de 90g, queijo prato, picles e molho da casa no pão brioche.',
     ingredients: 'Pão brioche, Carne smash, Queijo, Picles, Molho da casa',
+    extras: 'Bacon:600;Queijo extra:400;Ovo:300', // extras de exemplo da demonstração
     category: 'Lanches',
     price_cents: 3490,
     image_url: img('photo-1568901346375-23c9450c58cd'),
@@ -60,6 +61,7 @@ export const demoProducts: Product[] = [
     name: 'Clássico da Brasa',
     description: 'Blend 160g, alface, tomate, queijo e maionese defumada.',
     ingredients: 'Pão, Blend 160g, Queijo, Alface, Tomate, Maionese defumada',
+    extras: 'Bacon:600;Queijo extra:400;Ovo:300', // extras de exemplo da demonstração
     category: 'Lanches',
     price_cents: 2990,
     image_url: img('photo-1553979459-d2229ba7433b'),

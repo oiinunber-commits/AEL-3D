@@ -66,6 +66,11 @@ export interface Product {
   real_size_cm?: number | null;
   /** Ingredientes separados por vírgula (opcional; chips na tela do produto). */
   ingredients?: string | null;
+  /**
+   * Extras que o cliente pode adicionar, formato "Nome:centavos;Nome:centavos"
+   * (preço opcional: "Nome" sem preço = a loja cobra na hora, nunca inventamos).
+   */
+  extras?: string | null;
   active: boolean;
   sort_order: number;
 }
@@ -103,12 +108,72 @@ export interface OrderRow {
     name_snapshot: string;
     price_cents_snapshot: number;
     quantity: number;
+    /** Observação da personalização: "sem picles, +bacon" (opcional). */
+    customization?: string | null;
   }[];
+}
+
+/** Personalização escolhida pelo cliente num item do pedido. */
+export interface CartCustomization {
+  /** Ingredientes tirados (ex.: ["Picles"]). */
+  removed: string[];
+  /** Extras adicionados, com o preço cadastrado (null = sem preço cadastrado). */
+  extras: { name: string; price_cents: number | null }[];
 }
 
 export interface CartItem {
   product: Product;
   quantity: number;
+  customization?: CartCustomization;
+}
+
+/** Extra cadastrado pelo dono para um produto. */
+export interface ProductExtra {
+  name: string;
+  /** null = dono não cadastrou preço (não inventamos preço). */
+  price_cents: number | null;
+}
+
+/** Extras do produto a partir do campo texto "Nome:centavos;Nome;...". */
+export function productExtras(product: Pick<Product, 'extras'>): ProductExtra[] {
+  if (!product.extras) return [];
+  return product.extras
+    .split(';')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .slice(0, 12)
+    .map((part) => {
+      const idx = part.lastIndexOf(':');
+      if (idx > 0) {
+        const cents = parseInt(part.slice(idx + 1).trim(), 10);
+        if (!Number.isNaN(cents) && cents >= 0) {
+          return { name: part.slice(0, idx).trim(), price_cents: cents };
+        }
+      }
+      return { name: part, price_cents: null };
+    })
+    .filter((e) => e.name.length > 0);
+}
+
+/** Observação do item para a cozinha: "sem picles, +bacon, +queijo extra". */
+export function customizationNote(c?: CartCustomization): string {
+  if (!c) return '';
+  return [
+    ...c.removed.map((r) => `sem ${r.toLowerCase()}`),
+    ...c.extras.map((e) => `+${e.name.toLowerCase()}`),
+  ].join(', ');
+}
+
+/** Preço unitário do item já com extras de preço cadastrado. */
+export function cartItemUnitPrice(item: CartItem): number {
+  const extras = (item.customization?.extras ?? [])
+    .reduce((sum, e) => sum + (e.price_cents ?? 0), 0);
+  return item.product.price_cents + extras;
+}
+
+/** Chave do item no carrinho: mesmo produto com personalização diferente é outra linha. */
+export function cartItemKey(item: CartItem): string {
+  return `${item.product.id}|${customizationNote(item.customization)}`;
 }
 
 export const SEGMENT_LABELS: Record<

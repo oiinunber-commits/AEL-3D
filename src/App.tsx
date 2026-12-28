@@ -2,8 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react
 import type { User } from '@supabase/supabase-js';
 import { signInWithEmail, signInWithGoogle, signOut, signUpWithEmail, supabase, supabaseConfigured, userAvatar, userDisplayName } from './lib/supabase';
 import { demoPosts, demoProducts, demoStore, DEMO_MODEL_CREDIT } from './lib/demo';
-import type { CartItem, OrderRow, Post, Product, Store } from './lib/types';
-import { brl, productIngredients, realSizeCm, SEGMENT_LABELS } from './lib/types';
+import type { CartCustomization, CartItem, OrderRow, Post, Product, Store } from './lib/types';
+import { brl, cartItemKey, cartItemUnitPrice, customizationNote, productExtras, productIngredients, realSizeCm, SEGMENT_LABELS } from './lib/types';
 import { burgerLayers, isBurgerProduct } from './lib/burgerLayers';
 import Feed from './components/Feed';
 import InstallApp from './components/InstallApp';
@@ -46,6 +46,9 @@ export default function App() {
   const [qty3d, setQty3d] = useState(1);
   const [spin, setSpin] = useState(0);
   const [exploded, setExploded] = useState(false);
+  // Personalização do lanche na tela 3D: ingredientes tirados e extras.
+  const [removedIngs, setRemovedIngs] = useState<string[]>([]);
+  const [selectedExtras, setSelectedExtras] = useState<string[]>([]);
   const [modelStatus, setModelStatus] = useState<ModelStatus>('loading');
   const [modelRetry, setModelRetry] = useState(0);
   const [camera, setCamera] = useState<{ stream: Promise<MediaStream> } | null>(null);
@@ -247,16 +250,29 @@ export default function App() {
   );
   const visibleProducts = category === 'Tudo' ? products : products.filter((p) => p.category === category);
   const cartCount = cart.reduce((sum, i) => sum + i.quantity, 0);
-  const cartTotal = cart.reduce((sum, i) => sum + i.product.price_cents * i.quantity, 0);
+  const cartTotal = cart.reduce((sum, i) => sum + cartItemUnitPrice(i) * i.quantity, 0);
   const product3d = selected3d && products.some((p) => p.id === selected3d.id)
     ? selected3d
     : products.find((p) => p.model_url) ?? products[0] ?? null;
   // Camadas explodidas só para hambúrguer/lanche (bebida, sobremesa,
   // acompanhamento e outros segmentos não ganham o botão).
   const layers3d = useMemo(
-    () => (product3d && isBurgerProduct(product3d) ? burgerLayers(product3d) : []),
+    () => (product3d && isBurgerProduct(product3d)
+      ? burgerLayers(product3d, removedIngs, selectedExtras)
+      : []),
+    [product3d, removedIngs, selectedExtras],
+  );
+  const extras3d = useMemo(
+    () => (product3d ? productExtras(product3d) : []),
     [product3d],
   );
+  const customization3d: CartCustomization = useMemo(() => ({
+    removed: removedIngs,
+    extras: extras3d.filter((e) => selectedExtras.includes(e.name)),
+  }), [removedIngs, extras3d, selectedExtras]);
+  const extrasTotal3d = customization3d.extras
+    .reduce((sum, e) => sum + (e.price_cents ?? 0), 0);
+  const unitPrice3d = (product3d?.price_cents ?? 0) + extrasTotal3d;
 
   const sideProduct = useCallback((key: SideKey): Product | null => {
     const side = SIDES.find((s) => s.key === key)!;
@@ -268,24 +284,35 @@ export default function App() {
     return sum + (p ? p.price_cents : SIDES.find((s) => s.key === key)!.fallbackPrice);
   }, 0);
 
-  const addToCart = useCallback((product: Product, qty = 1) => {
+  const addToCart = useCallback((product: Product, qty = 1, customization?: CartCustomization) => {
+    const clean = customization
+      && (customization.removed.length > 0 || customization.extras.length > 0)
+      ? customization
+      : undefined;
+    const key = cartItemKey({ product, quantity: qty, customization: clean });
     setCart((prev) => {
-      const existing = prev.find((i) => i.product.id === product.id);
+      const existing = prev.find((i) => cartItemKey(i) === key);
       if (existing) {
-        return prev.map((i) => i.product.id === product.id ? { ...i, quantity: i.quantity + qty } : i);
+        return prev.map((i) => cartItemKey(i) === key ? { ...i, quantity: i.quantity + qty } : i);
       }
-      return [...prev, { product, quantity: qty }];
+      return [...prev, { product, quantity: qty, customization: clean }];
     });
   }, []);
 
   const toggleSide = (key: SideKey) =>
     setSides((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
 
-  const open3d = (product: Product) => {
+  const selectProduct3d = (product: Product) => {
     setSelected3d(product);
-    setQty3d(1);
     setExploded(false);
+    setRemovedIngs([]);
+    setSelectedExtras([]);
     setModelStatus('loading');
+  };
+
+  const open3d = (product: Product) => {
+    selectProduct3d(product);
+    setQty3d(1);
     setView('3d');
   };
 
@@ -356,7 +383,7 @@ export default function App() {
 
   const addSceneToOrder = () => {
     if (!product3d) return;
-    addToCart(product3d, qty3d);
+    addToCart(product3d, qty3d, customization3d);
     sides.forEach((key) => {
       const p = sideProduct(key);
       if (p && p.id !== product3d.id) addToCart(p);
@@ -388,7 +415,16 @@ export default function App() {
       p_store_slug: store.slug,
       p_table_number: tableNumber,
       p_customer_name: customerName.trim() || (user ? userDisplayName(user) : null),
-      p_items: cart.map((i) => ({ product_id: i.product.id, quantity: i.quantity })),
+      p_items: cart.map((i) => ({
+        product_id: i.product.id,
+        quantity: i.quantity,
+        customization: i.customization
+          ? {
+            removed: i.customization.removed,
+            extras: i.customization.extras.map((e) => e.name),
+          }
+          : undefined,
+      })),
     });
     setSendingOrder(false);
     if (error) {
@@ -419,7 +455,10 @@ export default function App() {
 
   const whatsappLink = () => {
     if (!store?.whatsapp) return null;
-    const lines = cart.map((i) => `${i.quantity}x ${i.product.name} — ${brl(i.product.price_cents * i.quantity)}`);
+    const lines = cart.map((i) => {
+      const note = customizationNote(i.customization);
+      return `${i.quantity}x ${i.product.name}${note ? ` (${note})` : ''} — ${brl(cartItemUnitPrice(i) * i.quantity)}`;
+    });
     const text = [
       `Olá, ${store.name}! Quero pedir pelo AEL 3D:`,
       ...lines,
@@ -581,7 +620,7 @@ export default function App() {
                 <button
                   key={p.id}
                   className={`chip${product3d?.id === p.id ? ' on' : ''}`}
-                  onClick={() => { setSelected3d(p); setExploded(false); setModelStatus('loading'); }}
+                  onClick={() => selectProduct3d(p)}
                 >
                   {p.name}
                 </button>
@@ -647,7 +686,7 @@ export default function App() {
                         onClick={() => {
                           const i = products.findIndex((p) => p.id === product3d.id);
                           const prev = products[(i - 1 + products.length) % products.length];
-                          setSelected3d(prev); setExploded(false); setModelStatus('loading');
+                          selectProduct3d(prev);
                         }}
                       >
                         <IconChevronL />
@@ -658,7 +697,7 @@ export default function App() {
                         onClick={() => {
                           const i = products.findIndex((p) => p.id === product3d.id);
                           const next = products[(i + 1) % products.length];
-                          setSelected3d(next); setExploded(false); setModelStatus('loading');
+                          selectProduct3d(next);
                         }}
                       >
                         <IconChevronR />
@@ -668,7 +707,7 @@ export default function App() {
                   <div className="viewer-hint">
                     {exploded
                       ? 'Camadas dos ingredientes · arraste para girar · pinça aproxima'
-                      : `${product3d.name} · ${brl(product3d.price_cents)} · ≈${String(realSizeCm(product3d)).replace('.', ',')} cm (tamanho aproximado do real) · arraste para girar · pinça aproxima`}
+                      : `${product3d.name} · ${brl(unitPrice3d)} · ≈${String(realSizeCm(product3d)).replace('.', ',')} cm · arraste o lanche para mover · fundo gira · pinça aproxima`}
                   </div>
                 </div>
                 <div className="product-detail">
@@ -689,24 +728,76 @@ export default function App() {
                         Ingredientes
                         {demoMode && <span className="example-tag">exemplo da demonstração</span>}
                       </div>
+                      <p className="muted" style={{ margin: '0 0 8px', fontSize: 13 }}>
+                        Toque num ingrediente para tirar do lanche. Toque de novo para colocar de volta.
+                      </p>
                       <div className="ingredients" aria-label="Ingredientes">
                         {productIngredients(product3d).map((ing) => {
+                          const removed = removedIngs.includes(ing);
                           const layerColor = layers3d.find((l) => l.label === ing)?.color;
                           return (
-                            <span className={`ingredient${exploded ? ' on' : ''}`} key={ing}>
+                            <button
+                              type="button"
+                              className={`ingredient${exploded && !removed ? ' on' : ''}${removed ? ' removed' : ''}`}
+                              key={ing}
+                              aria-pressed={removed}
+                              aria-label={removed ? `Colocar ${ing} de volta` : `Tirar ${ing}`}
+                              onClick={() => setRemovedIngs((prev) => (
+                                prev.includes(ing) ? prev.filter((r) => r !== ing) : [...prev, ing]
+                              ))}
+                            >
                               <span
                                 className="dot"
-                                style={exploded && layerColor
+                                style={exploded && layerColor && !removed
                                   ? { background: layerColor, color: '#fff' }
                                   : undefined}
                               >
-                                {ing.slice(0, 1).toUpperCase()}
+                                {removed ? '✕' : ing.slice(0, 1).toUpperCase()}
                               </span>
-                              {ing}
-                            </span>
+                              {removed ? `sem ${ing.toLowerCase()}` : ing}
+                            </button>
                           );
                         })}
                       </div>
+                      {extras3d.length > 0 && (
+                        <>
+                          <div className="ingredients-title" style={{ marginTop: 14 }}>
+                            Adicionar extra
+                            {demoMode && <span className="example-tag">exemplo da demonstração</span>}
+                          </div>
+                          <div className="ingredients" aria-label="Extras">
+                            {extras3d.map((extra) => {
+                              const on = selectedExtras.includes(extra.name);
+                              return (
+                                <button
+                                  type="button"
+                                  className={`ingredient extra${on ? ' on' : ''}`}
+                                  key={extra.name}
+                                  aria-pressed={on}
+                                  onClick={() => setSelectedExtras((prev) => (
+                                    prev.includes(extra.name)
+                                      ? prev.filter((n) => n !== extra.name)
+                                      : [...prev, extra.name]
+                                  ))}
+                                >
+                                  <span className="dot">{on ? '✓' : '+'}</span>
+                                  {extra.name}
+                                  <span className="extra-price">
+                                    {extra.price_cents !== null
+                                      ? `+${brl(extra.price_cents)}`
+                                      : 'preço na loja'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </>
+                      )}
+                      {customizationNote(customization3d) && (
+                        <p className="custom-note">
+                          Seu lanche: {customizationNote(customization3d)}
+                        </p>
+                      )}
                       {exploded && (
                         <p className="muted" style={{ margin: '2px 0 0' }}>
                           Camadas ilustrativas dos ingredientes cadastrados — o modelo na mesa é o produto montado.
@@ -722,7 +813,7 @@ export default function App() {
                     <strong>{qty3d}</strong>
                     <button aria-label="Aumentar quantidade" onClick={() => setQty3d((v) => Math.min(99, v + 1))}>+</button>
                   </div>
-                  <span className="big-price">{brl(product3d.price_cents * qty3d + sidesTotal)}</span>
+                  <span className="big-price">{brl(unitPrice3d * qty3d + sidesTotal)}</span>
                 </div>
                 <div className="chips" style={{ paddingTop: 14 }}>
                   {SIDES.map((s) => (
@@ -749,7 +840,7 @@ export default function App() {
                     Abrir câmera e colocar na mesa
                   </button>
                   <button className="btn cta" onClick={addSceneToOrder}>
-                    <IconCart size={19} /> Adicionar ao carrinho · {brl(product3d.price_cents * qty3d + sidesTotal)}
+                    <IconCart size={19} /> Adicionar ao carrinho · {brl(unitPrice3d * qty3d + sidesTotal)}
                   </button>
                 </div>
                 {demoMode && <p className="credit">{DEMO_MODEL_CREDIT} · cada loja usa o modelo escaneado do produto real dela</p>}
@@ -831,23 +922,26 @@ export default function App() {
             ) : (
               <>
                 {cart.map((item) => (
-                  <div className="cart-item" key={item.product.id}>
+                  <div className="cart-item" key={cartItemKey(item)}>
                     {item.product.image_url && <img src={item.product.image_url} alt="" />}
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontWeight: 700 }}>{item.product.name}</div>
-                      <div className="muted">{brl(item.product.price_cents)} cada</div>
+                      {customizationNote(item.customization) && (
+                        <div className="custom-note">{customizationNote(item.customization)}</div>
+                      )}
+                      <div className="muted">{brl(cartItemUnitPrice(item))} cada</div>
                     </div>
                     <div className="qty">
                       <button
                         aria-label="Diminuir"
                         onClick={() => setCart((prev) => prev
-                          .map((i) => i.product.id === item.product.id ? { ...i, quantity: i.quantity - 1 } : i)
+                          .map((i) => cartItemKey(i) === cartItemKey(item) ? { ...i, quantity: i.quantity - 1 } : i)
                           .filter((i) => i.quantity > 0))}
                       >−</button>
                       <strong>{item.quantity}</strong>
-                      <button aria-label="Aumentar" onClick={() => addToCart(item.product)}>+</button>
+                      <button aria-label="Aumentar" onClick={() => addToCart(item.product, 1, item.customization)}>+</button>
                     </div>
-                    <strong style={{ minWidth: 76, textAlign: 'right' }}>{brl(item.product.price_cents * item.quantity)}</strong>
+                    <strong style={{ minWidth: 76, textAlign: 'right' }}>{brl(cartItemUnitPrice(item) * item.quantity)}</strong>
                   </div>
                 ))}
                 <div className="total-row"><span>Total</span><span>{brl(cartTotal)}</span></div>
@@ -927,7 +1021,7 @@ export default function App() {
           product={product3d}
           sides={sides}
           onToggleSide={toggleSide}
-          totalCents={product3d.price_cents + sidesTotal}
+          totalCents={unitPrice3d * qty3d + sidesTotal}
           onAddToOrder={addSceneToOrder}
           onClose={() => setCamera(null)}
           onViewPhoto={() => {

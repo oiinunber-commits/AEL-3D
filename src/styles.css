@@ -156,7 +156,9 @@ main { flex: 1; padding-bottom: 96px; }
 }
 
 /* 3D / câmera */
-.viewer { position: relative; margin: 0 14px; border-radius: 22px; overflow: hidden; background: radial-gradient(120% 90% at 50% 18%, #2a1c10, #100c09 68%); border: 1px solid var(--line); aspect-ratio: 4 / 4.4; touch-action: none; }
+.viewer { position: relative; margin: 0 14px; border-radius: 22px; overflow: hidden; background: radial-gradient(120% 90% at 50% 18%, #2a1c10, #100c09 68%); border: 1px solid var(--line); aspect-ratio: 4 / 4.4; touch-action: none; transition: aspect-ratio 0.45s ease; }
+/* Explodido: card mais alto para a pilha de camadas caber com respiro. */
+.viewer.exploded { aspect-ratio: 4 / 4.9; }
 .viewer canvas { display: block; width: 100%; height: 100%; }
 /* Estado do modelo 3D (carregando/falhou): mensagem elegante, nunca foto
    dentro de cartão flutuando sobre a câmera ou o visualizador. */
@@ -193,9 +195,11 @@ main { flex: 1; padding-bottom: 96px; }
   border-color: transparent; box-shadow: 0 10px 26px rgba(255,121,0,0.45);
 }
 .layer-labels {
-  position: absolute; right: 12px; top: 10%; height: 72%; z-index: 2;
+  /* Entre o selo (topo) e o botão Montar + legenda (base): nenhum
+     rótulo fica atrás de botão, selo ou legenda. */
+  position: absolute; right: 12px; top: 54px; bottom: 108px; z-index: 2;
   display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end;
-  pointer-events: none; max-width: 42%;
+  pointer-events: none; max-width: 44%;
 }
 .layer-label {
   display: inline-flex; align-items: center; gap: 7px;
@@ -208,7 +212,9 @@ main { flex: 1; padding-bottom: 96px; }
 }
 .layer-labels.on .layer-label { opacity: 1; transform: translateX(0); }
 .layer-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; box-shadow: 0 0 0 2px rgba(255,255,255,0.22); }
-.viewer.exploded .viewer-arrow { opacity: 0.35; }
+/* Explodido: setas somem (troca de item pelos chips acima) para não
+   ficarem sobre os rótulos das camadas. */
+.viewer.exploded .viewer-arrow { display: none; }
 .ingredient.on { border-color: rgba(255,121,0,0.65); }
 .controls-row { display: flex; gap: 8px; padding: 12px 14px 0; flex-wrap: wrap; }
 .controls-row .btn { flex: 1; }
@@ -394,6 +400,14 @@ main { flex: 1; padding-bottom: 96px; }
   width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
   background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 800;
 }
+/* Ingrediente tocável: tirar/colocar de volta; extra tocável. */
+button.ingredient { cursor: pointer; font-family: inherit; }
+.ingredient.removed { opacity: 0.55; border-style: dashed; color: var(--muted); }
+.ingredient.removed .dot { background: rgba(255,255,255,0.08); color: var(--muted); }
+.ingredient.extra.on { border-color: var(--accent); background: rgba(255,121,0,0.12); }
+.ingredient.extra.on .dot { background: var(--accent); color: #fff; }
+.extra-price { font-size: 10.5px; font-weight: 800; color: var(--accent); }
+.custom-note { margin: 8px 0 0; font-size: 13px; font-weight: 750; color: var(--accent); }
 .qty-price-row { display: flex; align-items: center; gap: 14px; padding: 14px 16px 0; }
 .qty-pill {
   display: flex; align-items: center; gap: 14px; padding: 6px 8px;

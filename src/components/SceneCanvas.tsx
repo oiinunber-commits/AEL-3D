@@ -60,9 +60,8 @@ export const SCENE_MAX_SCALE = 1.6;
  */
 export default function SceneCanvas({ product, sides, scale, transparent, closeUp, exploded = false, layers, spin = 0, onScaleChange, onModelError, onModelReady, onModelLoading }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const stateRef = useRef({ scale, sides, spin, exploded });
-  stateRef.current = { scale, sides, spin, exploded };
-  const layersKey = layers?.map((l) => `${l.kind}:${l.label}`).join('|') ?? '';
+  const stateRef = useRef({ scale, sides, spin, exploded, layers });
+  stateRef.current = { scale, sides, spin, exploded, layers };
   const callbacksRef = useRef({ onModelError, onModelReady, onScaleChange, onModelLoading });
   callbacksRef.current = { onModelError, onModelReady, onScaleChange, onModelLoading };
 
@@ -111,7 +110,8 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
       let baseDist = 4;
       let zoom = 1; // zoom de verdade no visualizador (aproxima a câmera)
       let zoomTarget = 1;
-      let lastInteract = performance.now();
+      // Já nasce "ocioso": o giro automático começa ao abrir a tela.
+      let lastInteract = performance.now() - 4000;
       // Enquadramento de publicidade: câmera baixa, produto com respiro
       // (bem menos da tela), pousado na parte de baixo do quadro como numa
       // mesa. A distância é recalculada no resize conforme a proporção da
@@ -187,11 +187,36 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
 
       // Vista explodida procedural (só visualizador de lanche): as camadas
       // nascem montadas e escondidas; o tick separa/monta com animação.
-      const explodedBurger = closeUp && layers && layers.length > 0
+      let explodedBurger = closeUp && layers && layers.length > 0
         ? buildExplodedBurger(THREE, layers, halfWidth)
         : null;
       if (explodedBurger) group.add(explodedBurger.group);
+      let explodedKey = (layers ?? []).map((l) => `${l.kind}:${l.label}`).join('|');
       let explodeT = 0; // 0 = montado (GLB), 1 = camadas separadas
+      // Tirar/colocar ingrediente reconstrói só as camadas, sem recriar a
+      // cena nem recarregar o GLB (antes layersKey recriava tudo).
+      const rebuildLayersIfNeeded = () => {
+        if (!closeUp) return;
+        const next = stateRef.current.layers ?? [];
+        const key = next.map((l) => `${l.kind}:${l.label}`).join('|');
+        if (key === explodedKey) return;
+        explodedKey = key;
+        if (explodedBurger) {
+          group.remove(explodedBurger.group);
+          explodedBurger.group.traverse((o) => {
+            const mesh = o as InstanceType<typeof THREE.Mesh>;
+            if (mesh.geometry) mesh.geometry.dispose();
+            const m = (mesh as { material?: unknown }).material;
+            if (Array.isArray(m)) m.forEach((x) => (x as { dispose: () => void }).dispose());
+            else if (m) (m as { dispose: () => void }).dispose();
+          });
+          explodedBurger = null;
+        }
+        if (next.length > 0) {
+          explodedBurger = buildExplodedBurger(THREE, next, halfWidth);
+          group.add(explodedBurger.group);
+        }
+      };
 
       // ---- Acompanhamentos com cara de verdade, escala coerente ----
       // Unidade = 10 cm. Lata 350 ml: 12,2 × 6,6 cm. Copo de suco: 13 cm.
@@ -465,13 +490,32 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
       const pickItem = (clientX: number, clientY: number): ItemKey | null => {
         setRay(clientX, clientY);
         const targets: { key: ItemKey; obj: InstanceType<typeof THREE.Group> }[] = [];
-        if (modelHolder) targets.push({ key: 'produto', obj: modelHolder });
+        if (modelHolder && explodeT < 0.35) targets.push({ key: 'produto', obj: modelHolder });
         sideGroups.forEach((g, k) => { if (g.visible && explodeT < 0.35) targets.push({ key: k, obj: g }); });
+        // O mais próximo da câmera vence: a caixa de toque do lanche é
+        // grande e antes roubava o toque dos acompanhamentos na frente.
+        let best: ItemKey | null = null;
+        let bestDist = Infinity;
         for (const t of targets) {
-          if (raycaster.intersectObject(t.obj, true).length > 0) return t.key;
+          const hits = raycaster.intersectObject(t.obj, true);
+          if (hits.length > 0 && hits[0].distance < bestDist) {
+            bestDist = hits[0].distance;
+            best = t.key;
+          }
         }
-        return null;
+        return best;
       };
+      // Ponto do dedo projetado no plano da mesa (y=0), em coordenadas
+      // locais do grupo: o item segue o dedo exatamente, em qualquer
+      // giro/escala da cena.
+      const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+      const groundPoint = (clientX: number, clientY: number) => {
+        setRay(clientX, clientY);
+        const hit = new THREE.Vector3();
+        if (!raycaster.ray.intersectPlane(groundPlane, hit)) return null;
+        return group.worldToLocal(hit);
+      };
+      let grabOffset: { x: number; z: number } | null = null;
       let dragItem: ItemKey | null = null;
       let rotY = -0.55; // abre em 3/4, ângulo de publicidade
       let rotX = 0.05;
@@ -491,26 +535,37 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
       el.style.touchAction = 'none';
       const clampScale = (v: number) => Math.min(SCENE_MAX_SCALE, Math.max(SCENE_MIN_SCALE, v));
       const down = (e: PointerEvent) => {
+        e.preventDefault();
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        el.setPointerCapture(e.pointerId);
+        // Se a captura falhar num Android específico, o gesto NÃO pode
+        // morrer aqui: move/up também escutam na janela (abaixo).
+        try { el.setPointerCapture(e.pointerId); } catch { /* segue sem captura */ }
         velY = 0;
         if (pointers.size === 1) {
           lastX = e.clientX; lastY = e.clientY;
           downTime = performance.now(); downX = e.clientX; downY = e.clientY;
           lastInteract = performance.now();
           const picked = pickItem(e.clientX, e.clientY);
-          if (picked && !(closeUp && picked === 'produto')) {
+          if (picked) {
+            // Tocar num item e arrastar MOVE o item (câmera e
+            // visualizador); ele fica onde soltar.
             dragItem = picked;
             dragging = false;
             el.style.cursor = 'grabbing';
+            const obj = itemObject(picked);
+            const gp = groundPoint(e.clientX, e.clientY);
+            grabOffset = obj && gp
+              ? { x: obj.position.x - gp.x, z: obj.position.z - gp.z }
+              : null;
           } else {
-            // Fundo (ou o próprio produto no visualizador): gira 360°.
+            // Fundo: gira 360° com inércia.
             dragItem = null;
             dragging = true;
           }
         } else if (pointers.size === 2) {
           dragging = false;
           dragItem = null;
+          grabOffset = null;
           const [a, b] = Array.from(pointers.values());
           pinchStartDist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
           pinchStartScale = stateRef.current.scale;
@@ -520,6 +575,8 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
       };
       const move = (e: PointerEvent) => {
         if (!pointers.has(e.pointerId)) return;
+        e.preventDefault();
+        lastInteract = performance.now();
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (pointers.size === 2) {
           const [a, b] = Array.from(pointers.values());
@@ -539,22 +596,31 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
         if (dragItem) {
           const obj = itemObject(dragItem);
           if (obj) {
-            // Arraste em espaço de tela -> mesa: 1px do dedo move o item
-            // proporcionalmente na mesa, resposta imediata e previsível.
-            const dxPx = e.clientX - lastX;
-            const dyPx = e.clientY - lastY;
-            const rect = el.getBoundingClientRect();
-            const dist = camera.position.length();
-            const worldPerPixel = (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / Math.max(rect.height, 1);
-            // Delta no mundo (direita da câmera + frente/chão), convertido
-            // para o espaço local do grupo (que pode estar girado/escalado).
-            const wx = dxPx * worldPerPixel;
-            const wz = dyPx * worldPerPixel * 1.25; // profundidade da mesa
-            const cos = Math.cos(-rotY);
-            const sin = Math.sin(-rotY);
-            const scaleNow = Math.max(group.scale.x, 0.001);
-            obj.position.x = Math.max(-2.3, Math.min(2.3, obj.position.x + (wx * cos - wz * sin) / scaleNow));
-            obj.position.z = Math.max(-1.1, Math.min(1.7, obj.position.z + (wx * sin + wz * cos) / scaleNow));
+            const gp = groundPoint(e.clientX, e.clientY);
+            if (gp && grabOffset) {
+              // Segue o dedo no plano da mesa e fica onde soltar.
+              const limX = closeUp ? 1.5 : 2.3;
+              obj.position.x = Math.max(-limX, Math.min(limX, gp.x + grabOffset.x));
+              obj.position.z = Math.max(-1.1, Math.min(1.7, gp.z + grabOffset.z));
+            } else {
+              // Reserva (raio sem cruzar o plano): delta de tela convertido
+              // com a rotação INVERSA do grupo. Antes os sinais cruzados
+              // estavam trocados e o item andava ~63° fora da direção do
+              // dedo (rotY inicial -0,55) — parecia que não dava pra
+              // colocar o lanche no lugar.
+              const dxPx = e.clientX - lastX;
+              const dyPx = e.clientY - lastY;
+              const rect = el.getBoundingClientRect();
+              const dist = camera.position.length();
+              const worldPerPixel = (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / Math.max(rect.height, 1);
+              const wx = dxPx * worldPerPixel;
+              const wz = dyPx * worldPerPixel * 1.25;
+              const cos = Math.cos(rotY);
+              const sin = Math.sin(rotY);
+              const scaleNow = Math.max(group.scale.x, 0.001);
+              obj.position.x = Math.max(-2.3, Math.min(2.3, obj.position.x + (wx * cos - wz * sin) / scaleNow));
+              obj.position.z = Math.max(-1.1, Math.min(1.7, obj.position.z + (wx * sin + wz * cos) / scaleNow));
+            }
           }
           lastX = e.clientX; lastY = e.clientY;
           return;
@@ -568,6 +634,7 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
         rotX = Math.max(-0.22, Math.min(0.3, rotX + dy * 0.004));
       };
       const up = (e: PointerEvent) => {
+        lastInteract = performance.now();
         const wasSingle = pointers.size === 1;
         pointers.delete(e.pointerId);
         if (pointers.size === 1) {
@@ -581,6 +648,7 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
         }
         dragging = false;
         dragItem = null;
+        grabOffset = null;
         el.style.cursor = '';
         // Toque duplo rápido e parado alterna aproximar/voltar.
         if (wasSingle && downTime > 0
@@ -596,10 +664,12 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
           }
         }
       };
-      el.addEventListener('pointerdown', down);
-      el.addEventListener('pointermove', move);
-      el.addEventListener('pointerup', up);
-      el.addEventListener('pointercancel', up);
+      el.addEventListener('pointerdown', down, { passive: false });
+      // move/up na janela: mesmo sem captura de ponteiro (ou com o dedo
+      // saindo do canvas), o arrastar continua e termina direito.
+      window.addEventListener('pointermove', move, { passive: false });
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
 
       const resize = () => {
         const w = host.clientWidth || 1;
@@ -615,12 +685,22 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
 
       let raf = 0;
       let lastSpin = stateRef.current.spin;
+      let lastTick = performance.now();
       const tick = () => {
         raf = requestAnimationFrame(tick);
+        const nowMs = performance.now();
+        // dt real (teto de 50 ms): giro e inércia iguais em tela de
+        // 60 Hz ou 120 Hz — antes eram por frame e dobravam a 120 Hz.
+        const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastTick) / 1000));
+        lastTick = nowMs;
         if (document.hidden) return;
         const spinDelta = stateRef.current.spin - lastSpin;
         if (spinDelta !== 0) { velY += spinDelta * 0.09; lastSpin = stateRef.current.spin; }
-        if (!dragging && Math.abs(velY) > 0.0004) { rotY += velY; velY *= 0.94; }
+        if (!dragging && Math.abs(velY) > 0.0004) {
+          rotY += velY * dt * 60;
+          velY *= Math.pow(0.94, dt * 60);
+        }
+        rebuildLayersIfNeeded();
         // Vista explodida: separa/monta suave (0 = GLB montado, 1 = camadas).
         const explodeTarget = explodedBurger && stateRef.current.exploded ? 1 : 0;
         explodeT += (explodeTarget - explodeT) * 0.07;
@@ -642,28 +722,56 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
             modelHolder.scale.setScalar(1 - explodeT * 0.05);
           }
         }
-        // Tela do produto: gira sozinho, suave; para ao tocar e volta
-        // depois de 2,5s sem interação. Explodido gira devagar sempre
-        // (menos enquanto o dedo está na tela).
+        // Tela do produto: gira sozinho no próprio eixo, devagar
+        // (0,30 rad/s ≈ 17°/s montado; 0,22 rad/s ≈ 13°/s explodido).
+        // Para na hora ao tocar/arrastar e só volta após 3,5 s sem
+        // interação — inclusive na vista explodida, para nunca competir
+        // com o dedo. A inclinação vertical volta suave ao ângulo de
+        // publicidade, sem o produto "orbitar" ou fugir do centro.
+        const idleMs = nowMs - lastInteract;
+        // Lanche colocado fora do centro pelo dedo fica parado no lugar:
+        // girar o grupo faria ele orbitar em volta do centro.
+        const placedOffCenter = explodeT < 0.5 && modelHolder
+          && Math.hypot(modelHolder.position.x, modelHolder.position.z) > 0.08;
         if (closeUp && !dragging && !dragItem && pointers.size === 0
-          && Math.abs(velY) <= 0.0004
-          && (explodeT > 0.5 || performance.now() - lastInteract > 2500)) {
-          rotY += explodeT > 0.5 ? 0.0042 : 0.0055;
+          && !placedOffCenter
+          && Math.abs(velY) <= 0.0004 && idleMs > 3500) {
+          rotY += (explodeT > 0.5 ? 0.22 : 0.3) * dt;
+          rotX += ((explodeT > 0.5 ? 0.02 : 0.05) - rotX) * Math.min(1, dt * 2);
         }
         if (closeUp) {
           zoom += (zoomTarget - zoom) * 0.14;
-          // Explodido: câmera recua e sobe para caber a pilha de camadas;
-          // a pinça continua aproximando a partir daí.
-          const d = (baseDist / zoom) * (1 + explodeT * 0.38);
-          const lookY = productWidth * 0.42
-            + ((explodedBurger?.centerY ?? productWidth * 0.42) - productWidth * 0.42) * explodeT;
-          camera.position.set(0, d * (0.2 - explodeT * 0.05) + (lookY - productWidth * 0.42), d);
+          // Explodido: a distância é CALCULADA para a pilha inteira caber
+          // com respiro, qualquer que seja o nº de camadas:
+          //   altura visível no plano do produto = 2·d·tan(fov/2)
+          //   d_altura = alturaDaPilha / (2·tan(fov/2)·0,75)
+          // ou seja, a pilha ocupa no máximo 75% da altura do quadro
+          // (12,5% de respiro em cima — selo — e embaixo — legenda/botão).
+          // d_largura garante a borda esquerda do lanche (deslocado para
+          // os rótulos à direita) dentro do quadro em tela estreita.
+          // A pinça continua aproximando a partir daí (zoom divide d).
+          const targetScaleNow = stateRef.current.scale;
+          let explodedDist = baseDist;
+          if (explodedBurger) {
+            const halfFovTan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+            const stackH = explodedBurger.height * targetScaleNow;
+            const distForHeight = stackH / (2 * halfFovTan * 0.75);
+            const distForWidth = (0.38 + halfWidth * targetScaleNow)
+              / (halfFovTan * Math.max(camera.aspect, 0.4));
+            explodedDist = Math.max(baseDist * 1.18, distForHeight, distForWidth);
+          }
+          const d = (baseDist + (explodedDist - baseDist) * explodeT) / zoom;
+          const assembledLookY = productWidth * 0.42;
+          const explodedLookY = (explodedBurger?.centerY ?? assembledLookY) * targetScaleNow;
+          const lookY = assembledLookY + (explodedLookY - assembledLookY) * explodeT;
+          const camY = d * 0.2 * (1 - explodeT) + (lookY + d * 0.13) * explodeT;
+          camera.position.set(0, camY, d);
           camera.lookAt(0, lookY, 0);
         }
         group.rotation.y = rotY;
         group.rotation.x = rotX * (1 - explodeT * 0.7);
         // Explodido desloca o lanche para a esquerda: rótulos à direita.
-        group.position.x = -0.3 * explodeT;
+        group.position.x = -0.38 * explodeT;
         if (modelHolder) {
           mainShadow.position.x = group.position.x + modelHolder.position.x * group.scale.x;
           mainShadow.position.z = modelHolder.position.z * group.scale.x + productWidth * 0.05;
@@ -706,9 +814,9 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
         cancelAnimationFrame(raf);
         ro.disconnect();
         el.removeEventListener('pointerdown', down);
-        el.removeEventListener('pointermove', move);
-        el.removeEventListener('pointerup', up);
-        el.removeEventListener('pointercancel', up);
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', up);
         scene.traverse((obj) => {
           const mesh = obj as InstanceType<typeof THREE.Mesh>;
           if (mesh.geometry) mesh.geometry.dispose();
@@ -725,7 +833,7 @@ export default function SceneCanvas({ product, sides, scale, transparent, closeU
     return () => { disposed = true; cleanup?.(); };
     // Recria a cena quando o produto muda; escala/acompanhamentos são ao vivo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [product.id, product.model_url, product.real_size_cm, transparent, closeUp, layersKey]);
+    }, [product.id, product.model_url, product.real_size_cm, transparent, closeUp]);
 
   return <div ref={hostRef} style={{ position: 'absolute', inset: 0 }} aria-label={`Produto em 3D: ${product.name}`} />;
 }
