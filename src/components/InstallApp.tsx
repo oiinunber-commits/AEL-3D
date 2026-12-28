@@ -49,7 +49,7 @@ export default function InstallApp() {
   return (
     <>
       <button className="btn small install-btn" onClick={() => void onClick()} aria-label="Instalar o aplicativo AEL 3D neste celular">
-        <IconDownload size={16} /> Instalar app
+        <IconDownload size={16} /> <span className="install-label">Instalar app</span>
       </button>
       {showHint && (
         <div className="install-hint" role="status">

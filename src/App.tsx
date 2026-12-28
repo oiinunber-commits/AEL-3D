@@ -338,9 +338,8 @@ export default function App() {
 
       {!supabaseConfigured && (
         <div className="notice">
-          <strong>Modo demonstração.</strong> O login com e-mail e senha ainda não está
-          configurado neste endereço: falta criar o projeto no Supabase e preencher
-          as variáveis (passo a passo no README). Nada aqui é login simulado.
+          <strong>Modo demonstração.</strong> Login ainda não configurado neste
+          endereço (falta o projeto no Supabase — passo a passo no README).
         </div>
       )}
       {loadError && supabaseConfigured && <div className="notice">{loadError}</div>}
@@ -432,6 +431,7 @@ export default function App() {
                   <span className="badge-360">3D · 360°</span>
                   <SceneCanvas
                     key={`${product3d.id}-${modelRetry}`}
+                    closeUp
                     product={product3d}
                     sides={sides}
                     scale={scale3d}
@@ -476,7 +476,7 @@ export default function App() {
                     </>
                   )}
                   <div className="viewer-hint">
-                    {product3d.name} · {brl(product3d.price_cents)} · ≈{String(realSizeCm(product3d)).replace('.', ',')} cm (tamanho aproximado do real) · arraste para girar · pinça ajusta
+                    {product3d.name} · {brl(product3d.price_cents)} · ≈{String(realSizeCm(product3d)).replace('.', ',')} cm (tamanho aproximado do real) · arraste para girar · pinça aproxima
                   </div>
                 </div>
                 <div className="product-detail">

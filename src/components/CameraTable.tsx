@@ -160,7 +160,7 @@ export default function CameraTable({ product, sides, onToggleSide, totalCents, 
       )}
 
       <div className="camera-bottom">
-        <div className="hint">Aponte para a mesa · tamanho aproximado do real · arraste para girar · pinça ajusta</div>
+        <div className="hint">Arraste o lanche e os acompanhamentos pela mesa · arraste o fundo para girar · pinça ajusta o tamanho</div>
         <div className="chips" style={{ padding: '0 0 4px' }}>
           <span className="chip on">{product.name.split(' ').slice(0, 2).join(' ')}</span>
           {SIDES.map((s) => (
