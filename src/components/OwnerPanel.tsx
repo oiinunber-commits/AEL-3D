@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
-import type { OrderRow, Post, Product, Segment, Store } from '../lib/types';
-import { brl, publicBaseUrl, storeLink } from '../lib/types';
-import { IconQr, IconStore } from './icons';
+import type { LoyaltyRedemption, LoyaltyStamp, OrderRow, Post, Product, Segment, Store } from '../lib/types';
+import { brl, loyaltyEnabled, loyaltyGoal, loyaltyPrize, publicBaseUrl, storeLink } from '../lib/types';
+import { IconGift, IconQr, IconStore } from './icons';
 
 interface Props {
   user: User;
@@ -13,7 +13,16 @@ interface Props {
   onClose: () => void;
 }
 
-type Tab = 'pedidos' | 'produtos' | 'feed' | 'qr' | 'loja';
+type Tab = 'pedidos' | 'produtos' | 'feed' | 'fidelidade' | 'qr' | 'loja';
+
+interface FoundCustomer {
+  customer_id: string;
+  display_name: string | null;
+  stamps_available: number;
+  stamps_goal: number;
+  prize_text: string;
+  loyalty_enabled?: boolean;
+}
 
 const STATUS_FLOW: OrderRow['status'][] = ['novo', 'preparando', 'pronto', 'entregue'];
 
@@ -21,6 +30,50 @@ function slugify(text: string): string {
   return text
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
+}
+
+/** Retângulo arredondado no canvas da plaquinha (sem depender de roundRect). */
+function roundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/** Quebra o texto em no máximo maxLines linhas que cabem em maxWidth. */
+function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number): string[] {
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let line = '';
+  for (const word of words) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxWidth || !line) {
+      line = candidate;
+    } else {
+      lines.push(line);
+      line = word;
+      if (lines.length === maxLines - 1) break;
+    }
+  }
+  if (line && lines.length < maxLines) {
+    // Se sobrou palavra fora da última linha, marca com reticências.
+    const used = lines.join(' ').split(/\s+/).filter(Boolean).length + line.split(/\s+/).length;
+    lines.push(used < words.length ? `${line}…` : line);
+  }
+  return lines.length ? lines : [text];
+}
+
+function loadImage(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
 }
 
 export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose }: Props) {
@@ -47,6 +100,7 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
   const [pDesc, setPDesc] = useState('');
   const [pImage, setPImage] = useState('');
   const [pModel, setPModel] = useState('');
+  const [pRealSize, setPRealSize] = useState('');
 
   // Post
   const [postVideo, setPostVideo] = useState('');
@@ -56,6 +110,13 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
   // QR
   const [qrTable, setQrTable] = useState<number | null>(1);
   const [qrDataUrl, setQrDataUrl] = useState('');
+
+  // Fidelidade
+  const [loyaltyStamps, setLoyaltyStamps] = useState<LoyaltyStamp[]>([]);
+  const [loyaltyRedemptions, setLoyaltyRedemptions] = useState<LoyaltyRedemption[]>([]);
+  const [loyaltyError, setLoyaltyError] = useState<string | null>(null);
+  const [customerCode, setCustomerCode] = useState('');
+  const [foundCustomer, setFoundCustomer] = useState<FoundCustomer | null>(null);
 
   const loadMyStores = useCallback(async () => {
     if (!supabase) return;
@@ -92,11 +153,37 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
     if (!qrUrl) return;
     let cancelled = false;
     import('qrcode')
-      .then((mod) => mod.default.toDataURL(qrUrl, { width: 720, margin: 2, errorCorrectionLevel: 'M' }))
+      .then((mod) => mod.default.toDataURL(qrUrl, { width: 1000, margin: 2, errorCorrectionLevel: 'M' }))
       .then((url) => { if (!cancelled) setQrDataUrl(url); })
       .catch(() => { if (!cancelled) setQrDataUrl(''); });
     return () => { cancelled = true; };
   }, [qrUrl]);
+
+  const loadLoyalty = useCallback(async () => {
+    if (!supabase || !store) return;
+    const [s, r] = await Promise.all([
+      supabase.from('loyalty_stamps')
+        .select('id,store_id,customer_id,created_at,redeemed_at,profiles(display_name)')
+        .eq('store_id', store.id).order('created_at', { ascending: false }).limit(500),
+      supabase.from('loyalty_redemptions')
+        .select('id,store_id,customer_id,prize_text,stamps_used,created_at,profiles(display_name)')
+        .eq('store_id', store.id).order('created_at', { ascending: false }).limit(50),
+    ]);
+    if (s.error || r.error) {
+      setLoyaltyError(
+        'Não consegui carregar a fidelidade. Se ela acabou de ser criada, rode de novo ' +
+        'o supabase/schema.sql atualizado no SQL Editor do Supabase (ele cria as tabelas novas sem apagar nada).',
+      );
+      return;
+    }
+    setLoyaltyError(null);
+    setLoyaltyStamps((s.data ?? []) as unknown as LoyaltyStamp[]);
+    setLoyaltyRedemptions((r.data ?? []) as unknown as LoyaltyRedemption[]);
+  }, [store]);
+
+  useEffect(() => {
+    if (tab === 'fidelidade') void loadLoyalty();
+  }, [tab, loadLoyalty]);
 
   const flash = (msg: string) => { setMessage(msg); setError(null); };
   const fail = (msg: string) => { setError(msg); setMessage(null); };
@@ -159,6 +246,11 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
       fail('Informe nome e preço do produto (ex.: 34,90).');
       return;
     }
+    const realSize = pRealSize.trim() ? parseFloat(pRealSize.replace(',', '.')) : null;
+    if (realSize !== null && (Number.isNaN(realSize) || realSize < 1 || realSize > 200)) {
+      fail('Tamanho real inválido: informe a largura/diâmetro em cm (ex.: 12 para um hambúrguer), ou deixe vazio.');
+      return;
+    }
     setBusy(true);
     const { error: err } = await supabase.from('products').insert({
       store_id: store.id,
@@ -168,11 +260,12 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
       price_cents: price,
       image_url: pImage.trim() || null,
       model_url: pModel.trim() || null,
+      real_size_cm: realSize,
       sort_order: products.length + 1,
     });
     setBusy(false);
     if (err) { fail(err.message); return; }
-    setPName(''); setPPrice(''); setPDesc(''); setPImage(''); setPModel('');
+    setPName(''); setPPrice(''); setPDesc(''); setPImage(''); setPModel(''); setPRealSize('');
     flash('Produto adicionado ao catálogo.');
     void loadStoreData();
   };
@@ -232,27 +325,260 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
     flash('Loja atualizada.');
   };
 
-  const downloadPlaque = async () => {
-    if (!store || !qrDataUrl) return;
+  // --- Fidelidade: só o dono lança carimbo/resgate (funções no servidor) ---
+  const findCustomer = async () => {
+    if (!supabase || !store) return;
+    const code = customerCode.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    if (code.length !== 8) {
+      fail('Digite o código de 8 caracteres que o cliente mostrou no celular dele (aba Fidelidade).');
+      return;
+    }
+    setBusy(true);
+    const { data, error: err } = await supabase.rpc('find_loyalty_customer', {
+      p_store_id: store.id,
+      p_code: code,
+    });
+    setBusy(false);
+    if (err) { fail(err.message); setFoundCustomer(null); return; }
+    setFoundCustomer(data as FoundCustomer);
+    setError(null);
+  };
+
+  const giveStamp = async (target: { code?: string; customerId?: string; name?: string | null }) => {
+    if (!supabase || !store) return;
+    setBusy(true);
+    const { data, error: err } = await supabase.rpc('give_loyalty_stamp', {
+      p_store_id: store.id,
+      p_code: target.code ?? null,
+      p_customer_id: target.customerId ?? null,
+    });
+    setBusy(false);
+    if (err) { fail(err.message); return; }
+    const result = data as FoundCustomer;
+    const who = result.display_name || target.name || 'Cliente';
+    flash(
+      result.stamps_available >= result.stamps_goal
+        ? `Carimbo lançado para ${who}: cartão completo (${result.stamps_available}/${result.stamps_goal})! Prêmio: ${result.prize_text}.`
+        : `Carimbo lançado para ${who}: ${result.stamps_available} de ${result.stamps_goal}.`,
+    );
+    setFoundCustomer(null);
+    setCustomerCode('');
+    void loadLoyalty();
+  };
+
+  const redeemPrize = async (customerId: string, name: string | null) => {
+    if (!supabase || !store) return;
+    const who = name || 'este cliente';
+    if (!window.confirm(`Marcar o prêmio "${loyaltyPrize(store)}" como resgatado para ${who}? Os ${loyaltyGoal(store)} carimbos serão consumidos.`)) {
+      return;
+    }
+    setBusy(true);
+    const { data, error: err } = await supabase.rpc('redeem_loyalty_prize', {
+      p_store_id: store.id,
+      p_customer_id: customerId,
+    });
+    setBusy(false);
+    if (err) { fail(err.message); return; }
+    const result = data as { prize_text: string; stamps_available: number };
+    flash(`Prêmio resgatado para ${who}: ${result.prize_text}. Sobraram ${result.stamps_available} carimbos no cartão.`);
+    void loadLoyalty();
+  };
+
+  // Clientes da fidelidade, quem está mais perto do prêmio primeiro.
+  const loyaltyCustomers = useMemo(() => {
+    const map = new Map<string, { customerId: string; name: string | null; available: number; total: number; lastAt: string }>();
+    for (const stamp of loyaltyStamps) {
+      const entry = map.get(stamp.customer_id) ?? {
+        customerId: stamp.customer_id,
+        name: stamp.profiles?.display_name ?? null,
+        available: 0,
+        total: 0,
+        lastAt: stamp.created_at,
+      };
+      entry.total += 1;
+      if (!stamp.redeemed_at) entry.available += 1;
+      if (stamp.created_at > entry.lastAt) entry.lastAt = stamp.created_at;
+      map.set(stamp.customer_id, entry);
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => b.available - a.available || b.lastAt.localeCompare(a.lastAt),
+    );
+  }, [loyaltyStamps]);
+
+  // --- Plaquinha de mesa pronta para imprimir (1200×1800 = 10×15 cm) ---
+  const buildPlaqueCanvas = async (): Promise<HTMLCanvasElement | null> => {
+    if (!store || !qrDataUrl) return null;
+    const W = 1200;
+    const H = 1800;
     const canvas = document.createElement('canvas');
-    canvas.width = 900; canvas.height = 1200;
-    const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 900, 1200);
-    ctx.fillStyle = '#111111'; ctx.textAlign = 'center';
-    ctx.font = '800 54px Arial'; ctx.fillText(store.name, 450, 110, 820);
-    ctx.font = '600 38px Arial'; ctx.fillStyle = '#444444';
-    ctx.fillText(qrTable ? `Mesa ${qrTable}` : 'Aponte a câmera', 450, 170);
-    const img = new Image();
-    await new Promise<void>((resolve) => { img.onload = () => resolve(); img.src = qrDataUrl; });
-    ctx.drawImage(img, 110, 220, 680, 680);
-    ctx.fillStyle = '#111111'; ctx.font = '600 34px Arial';
-    ctx.fillText('Veja o produto em 3D na sua mesa', 450, 980, 820);
-    ctx.fillStyle = '#8a6a25'; ctx.font = '800 34px Arial';
-    ctx.fillText('A E L   3 D', 450, 1080);
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const gold = '#d4a94e';
+    const goldDark = '#b98a35';
+    const cream = '#f5efe2';
+    const muted = 'rgba(245,239,226,0.62)';
+
+    // Fundo escuro premium com brilho dourado suave no topo.
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#191920');
+    bg.addColorStop(0.55, '#101013');
+    bg.addColorStop(1, '#0b0b0d');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    const glow = ctx.createRadialGradient(W / 2, 190, 40, W / 2, 190, 560);
+    glow.addColorStop(0, 'rgba(212,169,78,0.20)');
+    glow.addColorStop(1, 'rgba(212,169,78,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, 760);
+
+    // Moldura dourada dupla.
+    ctx.strokeStyle = 'rgba(212,169,78,0.85)';
+    ctx.lineWidth = 3;
+    roundedRect(ctx, 36, 36, W - 72, H - 72, 44);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(212,169,78,0.28)';
+    ctx.lineWidth = 1.5;
+    roundedRect(ctx, 54, 54, W - 108, H - 108, 36);
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Logo da loja (ou monograma dourado com as iniciais).
+    const logoCx = W / 2;
+    const logoCy = 205;
+    const logoR = 84;
+    const logoImg = store.logo_url ? await loadImage(store.logo_url) : null;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(logoCx, logoCy, logoR, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    if (logoImg) {
+      const scale = Math.max((logoR * 2) / logoImg.width, (logoR * 2) / logoImg.height);
+      const w = logoImg.width * scale;
+      const h = logoImg.height * scale;
+      ctx.drawImage(logoImg, logoCx - w / 2, logoCy - h / 2, w, h);
+    } else {
+      const grad = ctx.createLinearGradient(logoCx - logoR, logoCy - logoR, logoCx + logoR, logoCy + logoR);
+      grad.addColorStop(0, gold);
+      grad.addColorStop(1, goldDark);
+      ctx.fillStyle = grad;
+      ctx.fillRect(logoCx - logoR, logoCy - logoR, logoR * 2, logoR * 2);
+      const initials = store.name.split(' ').slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+      ctx.fillStyle = '#171204';
+      ctx.font = '800 64px Arial, sans-serif';
+      ctx.fillText(initials, logoCx, logoCy + 2);
+    }
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(212,169,78,0.7)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(logoCx, logoCy, logoR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Nome da loja (até 2 linhas).
+    ctx.fillStyle = cream;
+    ctx.font = '800 70px Arial, sans-serif';
+    const nameLines = wrapLines(ctx, store.name, 960, 2);
+    let y = 352;
+    for (const line of nameLines) {
+      ctx.fillText(line, W / 2, y);
+      y += 78;
+    }
+
+    // Chamada principal.
+    const headline = 'Aponte a câmera';
+    const subline = store.segment === 'alimentacao'
+      ? 'e veja seu lanche em 3D na mesa'
+      : store.segment === 'loja'
+        ? 'e veja o produto em 3D'
+        : 'e veja preços e agende seu horário';
+    ctx.fillStyle = cream;
+    ctx.font = '750 60px Arial, sans-serif';
+    ctx.fillText(headline, W / 2, y + 26);
+    ctx.fillStyle = gold;
+    ctx.font = '650 42px Arial, sans-serif';
+    ctx.fillText(subline, W / 2, y + 92);
+
+    // QR grande sobre cartão branco (contraste máximo para ler de longe).
+    const qrImg = await loadImage(qrDataUrl);
+    if (!qrImg) return null;
+    const cardSize = 740;
+    const cardX = (W - cardSize) / 2;
+    const cardY = y + 150;
+    ctx.shadowColor = 'rgba(0,0,0,0.55)';
+    ctx.shadowBlur = 36;
+    ctx.shadowOffsetY = 14;
+    ctx.fillStyle = '#ffffff';
+    roundedRect(ctx, cardX, cardY, cardSize, cardSize, 40);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.drawImage(qrImg, cardX + 36, cardY + 36, cardSize - 72, cardSize - 72);
+
+    // Selo da mesa (ou balcão).
+    const pillY = cardY + cardSize + 34;
+    const pillText = qrTable ? `MESA ${qrTable}` : 'BALCÃO';
+    ctx.font = '800 46px Arial, sans-serif';
+    const pillW = Math.max(360, ctx.measureText(pillText).width + 130);
+    const pillGrad = ctx.createLinearGradient(W / 2 - pillW / 2, pillY, W / 2 + pillW / 2, pillY + 92);
+    pillGrad.addColorStop(0, gold);
+    pillGrad.addColorStop(1, goldDark);
+    ctx.fillStyle = pillGrad;
+    roundedRect(ctx, W / 2 - pillW / 2, pillY, pillW, 92, 46);
+    ctx.fill();
+    ctx.fillStyle = '#171204';
+    ctx.fillText(pillText, W / 2, pillY + 48);
+
+    // Passos curtinhos.
+    const steps = store.segment === 'alimentacao'
+      ? '1 · Aponte    2 · Veja em 3D    3 · Peça pela mesa'
+      : '1 · Aponte    2 · Veja o catálogo    3 · Peça pelo app';
+    ctx.fillStyle = muted;
+    ctx.font = '600 33px Arial, sans-serif';
+    ctx.fillText(steps, W / 2, pillY + 150);
+
+    // Marca discreta + endereço para digitar se a câmera falhar.
+    ctx.fillStyle = gold;
+    ctx.font = '800 38px Arial, sans-serif';
+    ctx.fillText('A E L   3 D', W / 2, H - 128);
+    ctx.fillStyle = muted;
+    ctx.font = '500 27px Arial, sans-serif';
+    ctx.fillText(qrUrl.replace(/^https?:\/\//, ''), W / 2, H - 82, 1000);
+
+    return canvas;
+  };
+
+  const plaqueFileName = () =>
+    `plaquinha-ael3d-${store?.slug ?? 'loja'}${qrTable ? `-mesa-${qrTable}` : '-balcao'}.png`;
+
+  const downloadPlaque = async () => {
+    const canvas = await buildPlaqueCanvas();
+    if (!canvas) { fail('Não consegui gerar a plaquinha agora. Tente de novo.'); return; }
     const a = document.createElement('a');
     a.href = canvas.toDataURL('image/png');
-    a.download = `ael3d-${store.slug}${qrTable ? `-mesa-${qrTable}` : ''}.png`;
+    a.download = plaqueFileName();
     a.click();
+    flash('Plaquinha baixada (PNG 1200×1800, tamanho 10×15 cm). Imprima em papel firme e teste o QR antes de plastificar.');
+  };
+
+  const sharePlaque = async () => {
+    const canvas = await buildPlaqueCanvas();
+    if (!canvas) { fail('Não consegui gerar a plaquinha agora. Tente de novo.'); return; }
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (blob && navigator.share) {
+      const file = new File([blob], plaqueFileName(), { type: 'image/png' });
+      const nav = navigator as Navigator & { canShare?: (data: { files: File[] }) => boolean };
+      if (!nav.canShare || nav.canShare({ files: [file] })) {
+        await navigator.share({ title: `Plaquinha ${store?.name ?? ''}`, files: [file] }).catch(() => undefined);
+        return;
+      }
+    }
+    await downloadPlaque();
   };
 
   const publicConfigured = Boolean(import.meta.env.VITE_PUBLIC_URL?.trim());
@@ -317,11 +643,12 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
       </div>
 
       <div className="panel-tabs">
-        {(['pedidos', 'produtos', 'feed', 'qr', 'loja'] as Tab[]).map((t) => (
+        {(['pedidos', 'produtos', 'feed', 'fidelidade', 'qr', 'loja'] as Tab[]).map((t) => (
           <button key={t} className={`chip${tab === t ? ' on' : ''}`} onClick={() => setTab(t)}>
             {t === 'pedidos' ? `Pedidos${orders.filter((o) => o.status === 'novo').length ? ` (${orders.filter((o) => o.status === 'novo').length})` : ''}`
               : t === 'produtos' ? 'Produtos'
               : t === 'feed' ? 'Feed de vídeos'
+              : t === 'fidelidade' ? 'Fidelidade'
               : t === 'qr' ? 'QR Code'
               : 'Loja'}
           </button>
@@ -392,6 +719,13 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
               const url = await uploadMedia(f); if (url) setPModel(url);
             }} />
             <input style={{ marginTop: 8 }} value={pModel} onChange={(e) => setPModel(e.target.value)} placeholder="https://…/produto.glb" />
+            <label>Tamanho real do produto em cm (largura/diâmetro, opcional)</label>
+            <input value={pRealSize} onChange={(e) => setPRealSize(e.target.value)} inputMode="decimal" placeholder="Ex.: 12 (hambúrguer), 30 (pizza)" />
+            <p className="muted" style={{ marginTop: 6 }}>
+              É esse tamanho que o produto abre na mesa, ao lado da lata de 350 ml
+              como referência. Sem preencher, usamos um padrão pelo tipo de item
+              (hambúrguer ≈ 12 cm). Meça com régua para ficar mais fiel.
+            </p>
             <p className="muted">
               Modelo realista vem do escaneamento do produto de verdade (30–40 fotos em volta dele,
               boa luz, fundo limpo) gerando o arquivo .glb. Sem .glb, a tela 3D mostra a foto.
@@ -407,7 +741,7 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
                 {p.image_url ? <img src={p.image_url} alt="" /> : <span className="store-logo" style={{ width: 46, height: 46 }}>{p.name.slice(0, 1)}</span>}
                 <div>
                   <div style={{ fontWeight: 700 }}>{p.name} {p.model_url && <span className="tag3d">3D</span>}</div>
-                  <div className="muted">{p.category} · {brl(p.price_cents)}</div>
+                  <div className="muted">{p.category} · {brl(p.price_cents)}{p.real_size_cm ? ` · ${String(p.real_size_cm).replace('.', ',')} cm` : ''}</div>
                 </div>
                 <span className="spacer" />
                 <button className="btn small" onClick={() => void deleteProduct(p.id)}>Excluir</button>
@@ -458,6 +792,156 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
         </div>
       )}
 
+      {tab === 'fidelidade' && (
+        <div style={{ paddingTop: 12 }}>
+          <div className="section" style={{ paddingBottom: 8 }}>
+            <h2 style={{ display: 'flex', gap: 8, alignItems: 'center' }}><IconGift /> Fidelidade</h2>
+            <p className="muted">
+              O cliente junta carimbos e ganha prêmio — e volta mais vezes.
+              Quem lança o carimbo é você, no caixa: o cliente mostra o código
+              dele (aba Fidelidade no celular dele) e você confirma aqui.
+              Cliente não consegue se dar carimbo sozinho.
+            </p>
+          </div>
+          {loyaltyError && <div className="notice error">{loyaltyError}</div>}
+
+          <div className="form-card">
+            <h3>Dar carimbo</h3>
+            <label>Código do cliente (8 caracteres, na aba Fidelidade dele)</label>
+            <div className="inline-form" style={{ marginTop: 0 }}>
+              <input
+                value={customerCode}
+                onChange={(e) => { setCustomerCode(e.target.value.toUpperCase()); setFoundCustomer(null); }}
+                placeholder="Ex.: K7M2QX4P"
+                maxLength={10}
+                autoCapitalize="characters"
+                autoCorrect="off"
+              />
+              <button className="btn primary" disabled={busy} onClick={() => void findCustomer()}>
+                Buscar
+              </button>
+            </div>
+            {foundCustomer && (
+              <div style={{ marginTop: 14 }}>
+                <p style={{ margin: '0 0 10px', fontSize: 15 }}>
+                  <strong>{foundCustomer.display_name || 'Cliente sem nome'}</strong>
+                  {' · '}{foundCustomer.stamps_available} de {foundCustomer.stamps_goal} carimbos
+                  {foundCustomer.stamps_available >= foundCustomer.stamps_goal
+                    ? ` · cartão completo! Prêmio: ${foundCustomer.prize_text}`
+                    : ''}
+                </p>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    className="btn primary"
+                    disabled={busy || foundCustomer.loyalty_enabled === false}
+                    onClick={() => void giveStamp({ code: customerCode, name: foundCustomer.display_name })}
+                  >
+                    Dar carimbo
+                  </button>
+                  {foundCustomer.stamps_available >= foundCustomer.stamps_goal && (
+                    <button
+                      className="btn"
+                      disabled={busy}
+                      onClick={() => void redeemPrize(foundCustomer.customer_id, foundCustomer.display_name)}
+                    >
+                      Resgatar prêmio
+                    </button>
+                  )}
+                </div>
+                {foundCustomer.loyalty_enabled === false && (
+                  <p className="muted" style={{ marginTop: 10 }}>
+                    A fidelidade está desligada na configuração abaixo — ligue para carimbar.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="form-card" key={`loyalty-config-${store.id}`}>
+            <h3>Prêmio e meta</h3>
+            <label style={{ display: 'flex', gap: 10, alignItems: 'center', color: 'var(--text)', fontSize: 14 }}>
+              <input type="checkbox" style={{ width: 'auto' }} defaultChecked={loyaltyEnabled(store)} id="loyalty-enabled" />
+              Fidelidade ligada nesta loja
+            </label>
+            <div className="row2">
+              <div>
+                <label>Carimbos para o prêmio</label>
+                <input id="loyalty-goal" type="number" min={2} max={50} defaultValue={loyaltyGoal(store)} inputMode="numeric" />
+              </div>
+              <div>
+                <label>Prêmio</label>
+                <input id="loyalty-prize" defaultValue={loyaltyPrize(store)} maxLength={120} placeholder="Ex.: 1 item grátis da casa" />
+              </div>
+            </div>
+            <button
+              className="btn primary" style={{ width: '100%', marginTop: 14 }} disabled={busy}
+              onClick={() => {
+                const enabled = (document.getElementById('loyalty-enabled') as HTMLInputElement).checked;
+                const goalRaw = parseInt((document.getElementById('loyalty-goal') as HTMLInputElement).value, 10);
+                const prize = (document.getElementById('loyalty-prize') as HTMLInputElement).value.trim();
+                void saveStoreSettings({
+                  loyalty_enabled: enabled,
+                  loyalty_stamps_goal: Number.isNaN(goalRaw) ? 10 : Math.min(50, Math.max(2, goalRaw)),
+                  loyalty_prize: prize || '1 item grátis da casa',
+                });
+              }}
+            >
+              Salvar fidelidade
+            </button>
+          </div>
+
+          <div className="form-card">
+            <h3>Clientes no cartão ({loyaltyCustomers.length})</h3>
+            <p className="muted" style={{ marginTop: 0 }}>Quem está mais perto do prêmio aparece primeiro.</p>
+            {loyaltyCustomers.map((c) => (
+              <div className="list-row" key={c.customerId}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 700 }}>{c.name || 'Cliente sem nome'}</div>
+                  <div className="muted">
+                    {c.available} de {loyaltyGoal(store)} carimbos
+                    {c.available >= loyaltyGoal(store) ? ' · prêmio pronto' : ''}
+                    {' · último em '}{new Date(c.lastAt).toLocaleDateString('pt-BR')}
+                  </div>
+                </div>
+                <span className="spacer" />
+                <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                  <button className="btn small" disabled={busy} onClick={() => void giveStamp({ customerId: c.customerId, name: c.name })}>
+                    Dar carimbo
+                  </button>
+                  {c.available >= loyaltyGoal(store) && (
+                    <button className="btn small primary" disabled={busy} onClick={() => void redeemPrize(c.customerId, c.name)}>
+                      Resgatar prêmio
+                    </button>
+                  )}
+                </span>
+              </div>
+            ))}
+            {loyaltyCustomers.length === 0 && !loyaltyError && (
+              <p className="muted">Nenhum carimbo ainda. Quando o cliente mostrar o código no caixa, lance o primeiro aqui em cima.</p>
+            )}
+            <button className="btn" style={{ width: '100%', marginTop: 12 }} onClick={() => void loadLoyalty()}>
+              Atualizar lista
+            </button>
+          </div>
+
+          {loyaltyRedemptions.length > 0 && (
+            <div className="form-card">
+              <h3>Prêmios resgatados</h3>
+              {loyaltyRedemptions.map((r) => (
+                <div className="list-row" key={r.id}>
+                  <div>
+                    <div style={{ fontWeight: 700 }}>{r.prize_text}</div>
+                    <div className="muted">
+                      {r.profiles?.display_name || 'Cliente'} · {new Date(r.created_at).toLocaleString('pt-BR')} · {r.stamps_used} carimbos
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {tab === 'qr' && (
         <div style={{ paddingTop: 12 }}>
           {!publicConfigured && (
@@ -468,28 +952,69 @@ export default function OwnerPanel({ user, currentStore, onStoreChanged, onClose
             </div>
           )}
           <div className="section" style={{ paddingBottom: 8 }}>
-            <h2 style={{ display: 'flex', gap: 8, alignItems: 'center' }}><IconQr /> QR Code da loja e das mesas</h2>
-            <p className="muted">Cada mesa tem o seu QR: o pedido chega no painel já identificado com o número da mesa.</p>
+            <h2 style={{ display: 'flex', gap: 8, alignItems: 'center' }}><IconQr /> Plaquinha da mesa</h2>
+            <p className="muted">
+              Cada mesa tem a sua plaquinha com QR próprio: o cliente aponta a câmera,
+              vê o produto em 3D na mesa e o pedido chega no painel já com o número da mesa.
+              Baixe o PNG (10×15 cm), imprima em papel firme e teste o QR antes de plastificar.
+            </p>
           </div>
           <div className="chips">
-            <button className={`chip${qrTable === null ? ' on' : ''}`} onClick={() => setQrTable(null)}>Loja (sem mesa)</button>
+            <button className={`chip${qrTable === null ? ' on' : ''}`} onClick={() => setQrTable(null)}>Balcão (sem mesa)</button>
             {Array.from({ length: 12 }, (_, i) => i + 1).map((n) => (
               <button key={n} className={`chip${qrTable === n ? ' on' : ''}`} onClick={() => setQrTable(n)}>
                 Mesa {n}
               </button>
             ))}
           </div>
+          <div className="section" style={{ paddingTop: 0, paddingBottom: 12 }}>
+            <label style={{ marginTop: 0 }}>Outra mesa (número)</label>
+            <div className="inline-form" style={{ marginTop: 0 }}>
+              <input
+                type="number" min={1} max={999} inputMode="numeric" placeholder="Ex.: 20"
+                id="qr-custom-table"
+              />
+              <button
+                className="btn"
+                onClick={() => {
+                  const value = parseInt((document.getElementById('qr-custom-table') as HTMLInputElement).value, 10);
+                  if (!Number.isNaN(value) && value >= 1 && value <= 999) setQrTable(value);
+                  else fail('Digite um número de mesa entre 1 e 999.');
+                }}
+              >
+                Usar esta mesa
+              </button>
+            </div>
+          </div>
           <div className="qr-plaque">
-            {qrDataUrl && <img src={qrDataUrl} alt={`QR Code ${store.name}${qrTable ? ` Mesa ${qrTable}` : ''}`} />}
+            {store.logo_url
+              ? <img className="plaque-logo" src={store.logo_url} alt="" />
+              : <span className="plaque-logo">{store.name.split(' ').slice(0, 2).map((w) => w[0]).join('').toUpperCase()}</span>}
             <div className="store">{store.name}</div>
-            <div className="mesa">{qrTable ? `Mesa ${qrTable}` : 'Aponte a câmera'}</div>
+            <div className="plaque-headline">Aponte a câmera</div>
+            <div className="plaque-sub">
+              {store.segment === 'alimentacao'
+                ? 'e veja seu lanche em 3D na mesa'
+                : store.segment === 'loja'
+                  ? 'e veja o produto em 3D'
+                  : 'e veja preços e agende seu horário'}
+            </div>
+            <div className="plaque-qr">
+              {qrDataUrl && <img src={qrDataUrl} alt={`QR Code ${store.name}${qrTable ? ` Mesa ${qrTable}` : ' Balcão'}`} />}
+            </div>
+            <div className="mesa">{qrTable ? `Mesa ${qrTable}` : 'Balcão'}</div>
+            <div className="plaque-steps">
+              {store.segment === 'alimentacao'
+                ? '1 · Aponte    2 · Veja em 3D    3 · Peça pela mesa'
+                : '1 · Aponte    2 · Veja o catálogo    3 · Peça pelo app'}
+            </div>
             <div className="brand">AEL 3D</div>
           </div>
           <div className="section">
             <div className="link-box">{qrUrl}</div>
             <div style={{ display: 'grid', gap: 10, marginTop: 14 }}>
-              <button className="btn primary" onClick={() => void downloadPlaque()}>Baixar plaquinha (PNG)</button>
-              <button className="btn" onClick={() => window.print()}>Imprimir</button>
+              <button className="btn primary" onClick={() => void downloadPlaque()}>Baixar plaquinha para imprimir (PNG)</button>
+              <button className="btn" onClick={() => void sharePlaque()}>Compartilhar plaquinha</button>
               <button className="btn" onClick={async () => {
                 if (navigator.share) await navigator.share({ title: store.name, url: qrUrl }).catch(() => undefined);
                 else await navigator.clipboard?.writeText(qrUrl).catch(() => undefined);

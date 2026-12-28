@@ -3,14 +3,16 @@ import type { User } from '@supabase/supabase-js';
 import { signInWithEmail, signInWithGoogle, signOut, signUpWithEmail, supabase, supabaseConfigured, userAvatar, userDisplayName } from './lib/supabase';
 import { demoPosts, demoProducts, demoStore, DEMO_MODEL_CREDIT } from './lib/demo';
 import type { CartItem, Post, Product, Store } from './lib/types';
-import { brl, SEGMENT_LABELS } from './lib/types';
+import { brl, realSizeCm, SEGMENT_LABELS } from './lib/types';
 import Feed from './components/Feed';
 const OwnerPanel = lazy(() => import('./components/OwnerPanel'));
-import SceneCanvas, { SIDES, type SideKey } from './components/SceneCanvas';
+const Loyalty = lazy(() => import('./components/Loyalty'));
+const ProductViewer = lazy(() => import('./components/ProductViewer'));
+import SceneCanvas, { SCENE_MAX_SCALE, SCENE_MIN_SCALE, SIDES, type SideKey } from './components/SceneCanvas';
 import CameraTable, { requestCameraStream } from './components/CameraTable';
-import { IconBag, IconCube, IconGoogle, IconMenu, IconPlay, IconRotateL, IconRotateR, IconX } from './components/icons';
+import { IconBag, IconChevronL, IconChevronR, IconCube, IconGift, IconGoogle, IconMenu, IconPlay, IconRotateL, IconRotateR, IconX } from './components/icons';
 
-type View = 'feed' | 'catalogo' | '3d' | 'pedido' | 'painel';
+type View = 'feed' | 'catalogo' | '3d' | 'pedido' | 'fidelidade' | 'painel';
 
 function readParams() {
   const params = new URLSearchParams(window.location.search);
@@ -51,6 +53,7 @@ export default function App() {
   const [orderMessage, setOrderMessage] = useState<string | null>(null);
   const [sendingOrder, setSendingOrder] = useState(false);
   const [allStores, setAllStores] = useState<Store[]>([]);
+  const [photoViewer, setPhotoViewer] = useState<{ list: Product[]; index: number } | null>(null);
 
   // Sessão do Supabase Auth (e-mail/senha ou Google)
   useEffect(() => {
@@ -368,9 +371,17 @@ export default function App() {
               ))}
             </div>
             <div className="grid">
-              {visibleProducts.map((p) => (
+              {visibleProducts.map((p, i) => (
                 <article className="card" key={p.id}>
-                  {p.image_url && <img src={p.image_url} alt={p.name} loading="lazy" />}
+                  {p.image_url && (
+                    <button
+                      className="card-photo"
+                      onClick={() => setPhotoViewer({ list: visibleProducts, index: i })}
+                      aria-label={`Ampliar foto de ${p.name} (pinça para aproximar)`}
+                    >
+                      <img src={p.image_url} alt={p.name} loading="lazy" />
+                    </button>
+                  )}
                   <div className="card-body">
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                       <span className="name">{p.name}</span>
@@ -413,18 +424,51 @@ export default function App() {
               <>
                 <div className="viewer">
                   {modelFailed && product3d.image_url ? (
-                    <img className="fallback-img" src={product3d.image_url} alt={product3d.name} />
+                    <button
+                      className="fallback-photo"
+                      onClick={() => setPhotoViewer({ list: products, index: Math.max(0, products.findIndex((p) => p.id === product3d.id)) })}
+                      aria-label={`Ampliar foto de ${product3d.name}`}
+                    >
+                      <img className="fallback-img" src={product3d.image_url} alt={product3d.name} />
+                    </button>
                   ) : (
                     <SceneCanvas
                       product={product3d}
                       sides={sides}
                       scale={scale3d}
                       spin={spin}
+                      onScaleChange={setScale3d}
                       onModelError={() => setModelFailed(true)}
                     />
                   )}
+                  {products.length > 1 && (
+                    <>
+                      <button
+                        className="viewer-arrow left"
+                        aria-label="Item anterior"
+                        onClick={() => {
+                          const i = products.findIndex((p) => p.id === product3d.id);
+                          const prev = products[(i - 1 + products.length) % products.length];
+                          setSelected3d(prev); setModelFailed(false);
+                        }}
+                      >
+                        <IconChevronL />
+                      </button>
+                      <button
+                        className="viewer-arrow right"
+                        aria-label="Próximo item"
+                        onClick={() => {
+                          const i = products.findIndex((p) => p.id === product3d.id);
+                          const next = products[(i + 1) % products.length];
+                          setSelected3d(next); setModelFailed(false);
+                        }}
+                      >
+                        <IconChevronR />
+                      </button>
+                    </>
+                  )}
                   <div className="viewer-hint">
-                    {product3d.name} · {brl(product3d.price_cents)} · arraste para girar
+                    {product3d.name} · {brl(product3d.price_cents)} · ≈{String(realSizeCm(product3d)).replace('.', ',')} cm (tamanho aproximado do real) · arraste para girar · pinça ajusta
                   </div>
                 </div>
                 <div className="chips" style={{ paddingTop: 12 }}>
@@ -436,8 +480,8 @@ export default function App() {
                 </div>
                 <div className="controls-row">
                   <button className="btn small" onClick={() => setSpin((v) => v - 1)}><IconRotateL /> Girar</button>
-                  <button className="btn small" onClick={() => setScale3d((v) => Math.max(0.65, +(v - 0.12).toFixed(2)))}>Menor</button>
-                  <button className="btn small" onClick={() => setScale3d((v) => Math.min(1.55, +(v + 0.12).toFixed(2)))}>Maior</button>
+                  <button className="btn small" onClick={() => setScale3d((v) => Math.max(SCENE_MIN_SCALE, +(v - 0.12).toFixed(2)))}>Menor</button>
+                  <button className="btn small" onClick={() => setScale3d((v) => Math.min(SCENE_MAX_SCALE, +(v + 0.12).toFixed(2)))}>Maior</button>
                   <button className="btn small" onClick={() => setSpin((v) => v + 1)}>Girar <IconRotateR /></button>
                 </div>
                 <div className="stack" style={{ marginTop: 14 }}>
@@ -459,6 +503,15 @@ export default function App() {
               </>
             )}
           </div>
+        ) : view === 'fidelidade' && store ? (
+          <Suspense fallback={<div className="section"><p className="muted">Abrindo sua fidelidade…</p></div>}>
+            <Loyalty
+              store={store}
+              user={user}
+              demoMode={demoMode}
+              onRequireLogin={() => requireLogin('cliente')}
+            />
+          </Suspense>
         ) : view === 'pedido' ? (
           <div>
             <div className="section" style={{ paddingBottom: 4 }}>
@@ -549,10 +602,23 @@ export default function App() {
           <IconBag /> Pedido
           {cartCount > 0 && <span className="count">{cartCount}</span>}
         </button>
-        <button className={`navitem${view === 'painel' ? ' on' : ''}`} onClick={openOwnerPanel}>
-          <IconCube size={22} /> Dono
+        <button className={`navitem${view === 'fidelidade' ? ' on' : ''}`} onClick={() => setView('fidelidade')}>
+          <IconGift /> Fidelidade
         </button>
       </nav>
+
+      {photoViewer && (
+        <Suspense fallback={null}>
+          <ProductViewer
+            products={photoViewer.list}
+            index={photoViewer.index}
+            onIndexChange={(index) => setPhotoViewer((prev) => (prev ? { ...prev, index } : prev))}
+            onClose={() => setPhotoViewer(null)}
+            onAddToCart={(p) => { addToCart(p); setPhotoViewer(null); setView('pedido'); }}
+            onOpen3d={(p) => { setPhotoViewer(null); open3d(p); }}
+          />
+        </Suspense>
+      )}
 
       {camera && product3d && (
         <CameraTable
@@ -580,7 +646,7 @@ export default function App() {
                 <p className="muted">
                   {loginSheet === 'dono'
                     ? 'Entre com o e-mail e a senha da sua loja. O painel só abre para o dono da loja: outra pessoa com conta não entra no seu painel.'
-                    : 'Entre com e-mail e senha para curtir, comentar e se identificar no pedido. Navegar e pedir sem login continua possível.'}
+                    : 'Entre com e-mail e senha para curtir, comentar, juntar carimbos de fidelidade e se identificar no pedido. Navegar e pedir sem login continua possível.'}
                 </p>
                 <div className="chips" style={{ padding: '6px 0 2px' }} role="tablist" aria-label="Entrar ou criar conta">
                   <button

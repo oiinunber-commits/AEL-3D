@@ -50,6 +50,18 @@ export const IconQr = ({ size = 22 }: P) => (
 export const IconStore = ({ size = 22 }: P) => (
   <svg {...base(size)}><path d="M4 10 5.5 4h13L20 10M4 10v10h16V10M4 10a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0M9.5 20v-5h5v5" /></svg>
 );
+export const IconGift = ({ size = 22 }: P) => (
+  <svg {...base(size)}><rect x="4" y="10" width="16" height="4" /><path d="M6 14v7h12v-7M12 10v11M12 10a3 3 0 1 1 3-3c0 2-3 3-3 3ZM12 10a3 3 0 1 0-3-3c0 2 3 3 3 3Z" /></svg>
+);
+export const IconCheck = ({ size = 18 }: P) => (
+  <svg {...base(size)}><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>
+);
+export const IconChevronL = ({ size = 22 }: P) => (
+  <svg {...base(size)}><path d="m14.5 5-7 7 7 7" /></svg>
+);
+export const IconChevronR = ({ size = 22 }: P) => (
+  <svg {...base(size)}><path d="m9.5 5 7 7-7 7" /></svg>
+);
 export const IconGoogle = ({ size = 18 }: P) => (
   <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden>
     <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9Z" />

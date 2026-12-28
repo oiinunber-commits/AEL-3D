@@ -10,14 +10,28 @@ O que o app faz:
 - Abre **direto no app** (sem site institucional na frente), pelo link ou QR Code da mesa.
 - **Feed de vídeos** estilo TikTok, postado pelo dono com vídeo real do produto.
 - **Cardápio/catálogo/serviços** por segmento (alimentação, loja, serviços).
-- **Produto em 3D na mesa**: câmera traseira em tela cheia, produto pousado,
-  arrastar gira 360°, Menor/Maior, acompanhamentos (Coca, suco, batata, sobremesa).
+  Tocando na foto, ela abre em tela cheia: **pinça aproxima/afasta**, com zoom
+  dá para arrastar a foto, toque duplo alterna o zoom e **arrastar para o
+  lado (ou as setas) troca de item** sem voltar para a lista.
+- **Produto em 3D na mesa**: câmera traseira em tela cheia, produto pousado
+  no **tamanho aproximado do real** (hambúrguer ≈ 12 cm, com a lata de
+  350 ml ao lado como referência de escala — o dono pode informar o tamanho
+  exato em cm no painel), arrastar gira 360°, **pinça aumenta/diminui**
+  a partir desse padrão, com limite (botões Menor/Maior continuam),
+  acompanhamentos (Coca, suco, batata, sobremesa). Na tela 3D, as setas dos
+  lados trocam de item. É sobreposição sobre a câmera, sem ancoragem AR
+  real: tamanho aproximado, não medição garantida.
 - **Pedido para a mesa** (identificado pelo número da mesa do QR) e **pedido pelo WhatsApp**.
 - **Login com e-mail e senha de verdade** (Supabase Auth): dono cria a conta,
   entra no painel da loja dele; cliente entra para curtir, comentar e se
   identificar. Navegar e pedir sem login continua possível. O botão
   "Continuar com Google" existe como opção secundária, se um dia você ativar.
-- **QR Code dentro do app**: QR da loja e QR de cada mesa, plaquinha pronta para baixar/imprimir.
+- **QR Code dentro do app**: plaquinha de mesa desenhada (escura/dourada, com
+  logo da loja e número da mesa) pronta para baixar em PNG e imprimir, além da
+  versão de balcão.
+- **Fidelidade com prêmio**: o cliente junta carimbos (ex.: 10) e ganha um
+  prêmio que o dono escolhe. Quem lança o carimbo é o dono/caixa, pelo código
+  que o cliente mostra — cliente não consegue se dar carimbo sozinho.
 - Visual premium escuro/dourado, ícones SVG finos, mobile-first, leve para Android modesto.
 
 > **Regra de ouro:** nunca compartilhe senha, código de verificação ou a chave
@@ -99,14 +113,21 @@ caminho que vale é o e-mail/senha. Se um dia quiser ativar:
 2. Abra o arquivo [`supabase/schema.sql`](supabase/schema.sql) deste projeto,
    copie **inteiro**, cole no editor e clique em **Run**.
 3. Deve terminar sem erro. Ele cria: perfis, lojas, produtos, posts do feed,
-   curtidas, comentários, pedidos, itens, escaneamentos 3D, o bucket de
-   arquivos `media` e **todas as regras de segurança (Row Level Security)**:
+   curtidas, comentários, pedidos, itens, escaneamentos 3D, a **fidelidade**
+   (códigos, carimbos e resgates), o bucket de arquivos `media` e **todas as
+   regras de segurança (Row Level Security)**:
    - catálogo/feed são leitura pública;
    - só o dono autenticado escreve na própria loja — pessoa aleatória com
      conta **não** entra no painel de loja alheia;
    - cliente curte/comenta só como ele mesmo;
    - pedido de mesa pode ser feito sem login, mas o **preço é calculado no
-     servidor** a partir do catálogo, e ninguém lê pedido alheio.
+     servidor** a partir do catálogo, e ninguém lê pedido alheio;
+   - carimbo de fidelidade só o dono da loja lança (o banco confere), e o
+     cliente só enxerga os próprios carimbos.
+
+> Já tinha rodado o `schema.sql` antes? Rode o arquivo novo inteiro de novo
+> no SQL Editor: ele foi feito para poder rodar outra vez sem apagar dados —
+> é assim que as tabelas da fidelidade entram num banco que já existe.
 
 ## 4. Código no seu GitHub (já feito)
 
@@ -159,14 +180,63 @@ para ele o endereço e a chave do seu Supabase:
 3. No painel: adicione produtos com foto e preço; poste um vídeo real no feed.
 4. **QR Code:** aba QR Code → Mesa 4 → "Testar este QR". Deve abrir a loja com o
    selo **Mesa 4**. Faça um pedido para a mesa e confira no painel:
-   "Mesa 4 · novo", com itens e total certos.
+   "Mesa 4 · novo", com itens e total certos. Baixe a plaquinha e confira a
+   imagem: logo, nome da loja, QR grande e "Mesa 4" têm que estar legíveis.
 5. **Conta do cliente:** em outro navegador, crie outra conta com outro
    e-mail, curta e comente no feed. Confirme que essa conta **não** abre o
    painel da sua loja. Teste também errar a senha de propósito: a tela tem
    que avisar sem travar.
 6. **Câmera/3D:** aba 3D → "Abrir câmera e colocar na mesa" → Permitir.
-   O produto deve pousar na mesa, girar com o dedo e aceitar acompanhamentos.
-7. Só depois disso imprima plaquinhas e mostre para comerciantes.
+   O produto deve pousar na mesa em tamanho aproximado do real (compare com
+   uma lata de 350 ml de verdade ao lado do celular), girar com o dedo,
+   aceitar pinça para ajustar o tamanho e acompanhamentos. Toque na foto de
+   um item do cardápio e teste a pinça para aproximar e o arrasto para o
+   lado para trocar de item.
+7. **Fidelidade:** com a conta do cliente, abra a aba **Fidelidade** e anote o
+   código de 8 caracteres. Volte para a conta do dono → painel → aba
+   **Fidelidade** → digite o código → **Buscar** → confira o nome →
+   **Dar carimbo**. Na conta do cliente, o cartão tem que mostrar 1 carimbo.
+   Para testar o prêmio sem carimbar 10 vezes, baixe a meta para 2 na
+   configuração, dê o segundo carimbo e toque em **Resgatar prêmio**.
+   Confirme também que, logado como cliente, não existe botão para se dar
+   carimbo — quem carimba é só o dono.
+8. Só depois disso imprima plaquinhas e mostre para comerciantes.
+
+## Fidelidade — como funciona no dia a dia
+
+- **Dono configura** (painel → aba Fidelidade): liga/desliga, quantos
+  carimbos valem o prêmio (padrão 10) e qual é o prêmio
+  (ex.: "1 item grátis da casa" — troque pelo prêmio real da loja).
+- **Cliente participa** com conta (e-mail e senha): na aba **Fidelidade**
+  ele vê o cartão de carimbos, quanto falta e o **código dele** de
+  8 caracteres. Sem login, a tela explica e convida a entrar.
+- **Dar carimbo**: no caixa, o cliente mostra o código; o dono digita no
+  painel, confere o nome que aparece e toca em **Dar carimbo**. Também dá
+  para carimbar direto da lista de clientes da aba. O banco só aceita
+  carimbo vindo do dono daquela loja — código vazado não vira carimbo,
+  porque quem lança é sempre o dono logado.
+- **Resgatar**: com o cartão completo, o dono toca em **Resgatar prêmio**
+  (na busca pelo código ou na lista). Os carimbos da meta são consumidos,
+  o que sobrar continua valendo, e o resgate fica no histórico dos dois.
+- Na **demonstração** (sem Supabase), a aba mostra um cartão de exemplo
+  rotulado, sem salvar nada.
+
+## Plaquinha de mesa — como imprimir
+
+1. Painel do dono → aba **QR Code** → escolha a mesa (ou **Balcão**;
+   para mesa acima de 12, digite o número em "Outra mesa").
+2. Toque em **Baixar plaquinha para imprimir (PNG)** — sai uma imagem
+   1200×1800, tamanho **10×15 cm**, com logo/nome da loja, a frase
+   "Aponte a câmera e veja seu lanche em 3D na mesa", QR grande e o
+   número da mesa. Ou use **Compartilhar plaquinha** para mandar para a
+   gráfica pelo WhatsApp.
+3. Imprima em papel firme (ou plastifique / coloque em suporte de acrílico).
+   **Antes de imprimir todas**, aponte a câmera de outro celular para a
+   primeira: tem que abrir a loja já com o selo da mesa certa.
+4. Se um dia trocar o endereço do site (domínio próprio), gere e imprima
+   as plaquinhas de novo — QR antigo continua apontando para o endereço
+   antigo. E confira o aviso na tela: sem o endereço público final
+   configurado (`VITE_PUBLIC_URL`), não imprima ainda.
 
 ## Rodar no computador (opcional, para testar antes)
 
@@ -183,6 +253,11 @@ Sem preencher o `.env`, ele roda em modo demonstração local.
 - Cada produto tem o campo **Modelo 3D (.glb)** no painel: envie o arquivo
   escaneado do produto real (30–40 fotos em volta dele → fotogrametria → `.glb`)
   ou cole um link `.glb`. Sem modelo, a tela 3D mostra a foto do produto.
+- Ao lado, o campo **Tamanho real em cm** (largura/diâmetro, ex.: 12 para um
+  hambúrguer, 30 para uma pizza) faz o modelo abrir na mesa nesse tamanho,
+  proporcional à lata de 350 ml. Sem preencher, vale o padrão pelo tipo de
+  item. Produto já cadastrado sem tamanho: exclua e cadastre de novo com o
+  tamanho, ou rode o `schema.sql` atualizado e preencha nos próximos.
 - A demonstração usa o modelo "Classic Cheeseburger" da Mint, licença **CC0**
   (uso comercial permitido): https://mint.gg/free-3d-models/classic-cheeseburger
   O crédito aparece na tela 3D da demonstração. Troque pelo modelo real de cada loja.
@@ -194,6 +269,9 @@ Sem preencher o `.env`, ele roda em modo demonstração local.
 Já no código/banco:
 
 - RLS em todas as tabelas; painel só do dono da loja; cliente só age como ele mesmo.
+- Fidelidade: carimbo e resgate só pelas funções do servidor que conferem o
+  dono da loja; cliente só lê os próprios carimbos e o código dele não
+  funciona como senha (conhecer o código não dá carimbo nem prêmio).
 - Preço e total do pedido calculados no servidor; tela do cliente não manda valor.
 - Upload só do dono, na pasta da loja dele, com tipo/tamanho validados no app.
 - Nenhum segredo no código; `.env` fora do Git; chave `service_role` nunca no navegador.
@@ -216,12 +294,14 @@ pedido é para a mesa ou WhatsApp, sem guardar cartão de ninguém.
 
 ```
 src/
-  App.tsx                  app do cliente (feed, catálogo, 3D, pedido) + login
+  App.tsx                  app do cliente (feed, catálogo, 3D, pedido, fidelidade) + login
   components/
     Feed.tsx               feed de vídeos, curtidas, comentários
-    SceneCanvas.tsx        cena 3D (three.js sob demanda)
+    ProductViewer.tsx      foto em tela cheia (pinça, arrastar, trocar de item)
+    Loyalty.tsx            cartão de fidelidade do cliente (carimbos + código)
+    SceneCanvas.tsx        cena 3D (three.js sob demanda, pinça p/ tamanho)
     CameraTable.tsx        câmera em tela cheia com o produto na mesa
-    OwnerPanel.tsx         painel do dono (pedidos, produtos, feed, QR, loja)
+    OwnerPanel.tsx         painel do dono (pedidos, produtos, feed, fidelidade, QR/plaquinha, loja)
   lib/
     supabase.ts            cliente Supabase + login e-mail/senha (Google opcional)
     demo.ts                loja de demonstração local (rotulada na tela)

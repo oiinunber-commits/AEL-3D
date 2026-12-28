@@ -14,6 +14,10 @@
 --    que calcula preço/total NO SERVIDOR a partir do catálogo (nunca aceita
 --    valor vindo da tela). Ninguém lê pedido alheio: só o dono da loja e,
 --    se logado, o próprio cliente.
+--  * Fidelidade: carimbo NÃO é auto-concedido. Cliente só lê os próprios
+--    carimbos; lançar carimbo e resgatar prêmio só pelas funções
+--    give_loyalty_stamp / redeem_loyalty_prize, que conferem no servidor
+--    se quem chama é o dono daquela loja. Sem política de escrita direta.
 --  * A chave service_role nunca vai para o navegador; o app usa só a anon key.
 -- =====================================================================
 
@@ -46,6 +50,11 @@ begin
   on conflict (id) do update
     set display_name = excluded.display_name,
         avatar_url = excluded.avatar_url;
+  -- Código curto da fidelidade (tabela/função definidas mais abaixo;
+  -- o gatilho só roda em cadastro novo, depois do schema inteiro).
+  insert into public.loyalty_codes (customer_id, code)
+  values (new.id, public.generate_loyalty_code())
+  on conflict (customer_id) do nothing;
   return new;
 end;
 $$;
@@ -102,12 +111,19 @@ create table if not exists public.products (
   image_url text check (char_length(image_url) <= 500),
   video_url text check (char_length(video_url) <= 500),
   model_url text check (char_length(model_url) <= 500), -- GLB do produto escaneado
+  real_size_cm numeric(5,1) check (real_size_cm is null or real_size_cm between 1 and 200),
   active boolean not null default true,
   sort_order integer not null default 0,
   created_at timestamptz not null default now()
 );
 
 create index if not exists products_store_idx on public.products (store_id, sort_order);
+
+-- Tamanho real (largura/diâmetro em cm) para escalar o 3D na mesa;
+-- coluna nova em banco que já existia.
+alter table public.products
+  add column if not exists real_size_cm numeric(5,1)
+    check (real_size_cm is null or real_size_cm between 1 and 200);
 
 -- ---------------------------------------------------------------------
 -- Feed de vídeos do dono
@@ -258,6 +274,290 @@ create table if not exists public.product_scans (
   created_at timestamptz not null default now()
 );
 
+-- ---------------------------------------------------------------------
+-- Fidelidade: cliente volta, junta carimbos e ganha prêmio.
+-- Configuração por loja (prêmio e meta editáveis pelo dono no painel).
+-- ---------------------------------------------------------------------
+alter table public.stores
+  add column if not exists loyalty_enabled boolean not null default true;
+alter table public.stores
+  add column if not exists loyalty_stamps_goal integer not null default 10
+    check (loyalty_stamps_goal between 2 and 50);
+alter table public.stores
+  add column if not exists loyalty_prize text not null default '1 item grátis da casa'
+    check (char_length(loyalty_prize) between 1 and 120);
+
+-- Código curto que o cliente mostra no caixa (ex.: K7M2QX4P).
+-- É só um identificador para o dono achar o cliente: conhecer o código
+-- não dá carimbo nem prêmio — quem lança é sempre o dono autenticado.
+create table if not exists public.loyalty_codes (
+  customer_id uuid primary key references auth.users (id) on delete cascade,
+  code text not null unique check (code ~ '^[A-Z0-9]{8}$'),
+  created_at timestamptz not null default now()
+);
+
+-- Resgates de prêmio (histórico; quem marcou foi o dono).
+create table if not exists public.loyalty_redemptions (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores (id) on delete cascade,
+  customer_id uuid not null references auth.users (id) on delete cascade,
+  prize_text text not null check (char_length(prize_text) between 1 and 120),
+  stamps_used integer not null check (stamps_used between 2 and 50),
+  redeemed_by uuid not null references auth.users (id),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists loyalty_redemptions_store_idx
+  on public.loyalty_redemptions (store_id, created_at desc);
+
+-- Carimbos. redeemed_at/redemption_id preenchidos quando viram prêmio.
+create table if not exists public.loyalty_stamps (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores (id) on delete cascade,
+  customer_id uuid not null references auth.users (id) on delete cascade,
+  created_by uuid not null references auth.users (id),
+  redemption_id uuid references public.loyalty_redemptions (id) on delete set null,
+  redeemed_at timestamptz,
+  created_at timestamptz not null default now(),
+  check ((redeemed_at is null) = (redemption_id is null))
+);
+
+create index if not exists loyalty_stamps_store_customer_idx
+  on public.loyalty_stamps (store_id, customer_id, redeemed_at, created_at);
+
+-- Gera código de 8 caracteres sem letras/números confusos (sem I, L, O, 0, 1).
+create or replace function public.generate_loyalty_code()
+returns text
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare
+  v_alphabet constant text := 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  v_code text;
+  i integer;
+begin
+  loop
+    v_code := '';
+    for i in 1..8 loop
+      v_code := v_code || substr(
+        v_alphabet,
+        1 + (get_byte(gen_random_bytes(1), 0) % length(v_alphabet)),
+        1
+      );
+    end loop;
+    exit when not exists (select 1 from public.loyalty_codes lc where lc.code = v_code);
+  end loop;
+  return v_code;
+end;
+$$;
+
+revoke all on function public.generate_loyalty_code() from public, anon, authenticated;
+
+-- Devolve (criando se faltar) o código do cliente logado.
+-- Cobre contas criadas antes da fidelidade existir.
+create or replace function public.ensure_loyalty_code()
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_code text;
+  v_try integer := 0;
+begin
+  if auth.uid() is null then
+    raise exception 'Entre na sua conta para ver seu código de fidelidade.';
+  end if;
+  select lc.code into v_code from public.loyalty_codes lc where lc.customer_id = auth.uid();
+  if v_code is not null then
+    return v_code;
+  end if;
+  while v_try < 5 loop
+    v_try := v_try + 1;
+    begin
+      insert into public.loyalty_codes (customer_id, code)
+      values (auth.uid(), public.generate_loyalty_code())
+      on conflict (customer_id) do nothing
+      returning code into v_code;
+      if v_code is null then
+        select lc.code into v_code from public.loyalty_codes lc where lc.customer_id = auth.uid();
+      end if;
+      return v_code;
+    exception when unique_violation then
+      -- código sorteado colidiu com outro cliente: tenta de novo
+    end;
+  end loop;
+  raise exception 'Não consegui gerar seu código agora. Tente de novo.';
+end;
+$$;
+
+revoke all on function public.ensure_loyalty_code() from public, anon;
+grant execute on function public.ensure_loyalty_code() to authenticated;
+
+-- Dono procura o cliente pelo código mostrado no caixa (conferir antes
+-- de carimbar). Só o dono da loja indicada pode chamar.
+create or replace function public.find_loyalty_customer(p_store_id uuid, p_code text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_store public.stores%rowtype;
+  v_customer_id uuid;
+  v_name text;
+  v_available bigint;
+begin
+  if not public.is_store_owner(p_store_id) then
+    raise exception 'Só o dono desta loja pode consultar a fidelidade dela.';
+  end if;
+  select * into v_store from public.stores s where s.id = p_store_id;
+  select lc.customer_id, p.display_name into v_customer_id, v_name
+    from public.loyalty_codes lc
+    left join public.profiles p on p.id = lc.customer_id
+   where lc.code = upper(regexp_replace(coalesce(p_code, ''), '[^A-Za-z0-9]', '', 'g'));
+  if v_customer_id is null then
+    raise exception 'Código não encontrado. Confira os 8 caracteres que o cliente mostrou.';
+  end if;
+  select count(*) into v_available from public.loyalty_stamps ls
+   where ls.store_id = p_store_id and ls.customer_id = v_customer_id
+     and ls.redeemed_at is null;
+  return jsonb_build_object(
+    'customer_id', v_customer_id,
+    'display_name', v_name,
+    'stamps_available', v_available,
+    'stamps_goal', v_store.loyalty_stamps_goal,
+    'prize_text', v_store.loyalty_prize,
+    'loyalty_enabled', v_store.loyalty_enabled
+  );
+end;
+$$;
+
+revoke all on function public.find_loyalty_customer(uuid, text) from public, anon;
+grant execute on function public.find_loyalty_customer(uuid, text) to authenticated;
+
+-- Dono lança 1 carimbo: pelo código que o cliente mostrou no caixa
+-- (p_code) ou direto da lista de clientes do painel (p_customer_id).
+-- Cliente NUNCA se auto-carimba: sem ser dono da loja, a função recusa.
+create or replace function public.give_loyalty_stamp(
+  p_store_id uuid,
+  p_code text default null,
+  p_customer_id uuid default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_store public.stores%rowtype;
+  v_customer_id uuid;
+  v_name text;
+  v_available bigint;
+begin
+  if not public.is_store_owner(p_store_id) then
+    raise exception 'Só o dono desta loja pode dar carimbo nela.';
+  end if;
+  select * into v_store from public.stores s where s.id = p_store_id;
+  if not v_store.loyalty_enabled then
+    raise exception 'A fidelidade desta loja está desligada. Ligue na aba Fidelidade do painel.';
+  end if;
+  if (p_code is null) = (p_customer_id is null) then
+    raise exception 'Informe o código do cliente ou escolha o cliente na lista.';
+  end if;
+  select lc.customer_id, p.display_name into v_customer_id, v_name
+    from public.loyalty_codes lc
+    left join public.profiles p on p.id = lc.customer_id
+   where (p_customer_id is not null and lc.customer_id = p_customer_id)
+      or (p_code is not null
+          and lc.code = upper(regexp_replace(p_code, '[^A-Za-z0-9]', '', 'g')));
+  if v_customer_id is null then
+    raise exception 'Cliente não encontrado. Confira os 8 caracteres que ele mostrou.';
+  end if;
+  if v_customer_id = auth.uid() then
+    raise exception 'O dono não pode dar carimbo para si mesmo.';
+  end if;
+  -- Trava contra toque duplo / lançamento repetido sem querer.
+  if exists (
+    select 1 from public.loyalty_stamps ls
+     where ls.store_id = p_store_id and ls.customer_id = v_customer_id
+       and ls.created_at > now() - interval '10 seconds'
+  ) then
+    raise exception 'Um carimbo acabou de ser lançado para este cliente. Aguarde alguns segundos se for outro mesmo.';
+  end if;
+  insert into public.loyalty_stamps (store_id, customer_id, created_by)
+  values (p_store_id, v_customer_id, auth.uid());
+  select count(*) into v_available from public.loyalty_stamps ls
+   where ls.store_id = p_store_id and ls.customer_id = v_customer_id
+     and ls.redeemed_at is null;
+  return jsonb_build_object(
+    'customer_id', v_customer_id,
+    'display_name', v_name,
+    'stamps_available', v_available,
+    'stamps_goal', v_store.loyalty_stamps_goal,
+    'prize_text', v_store.loyalty_prize
+  );
+end;
+$$;
+
+revoke all on function public.give_loyalty_stamp(uuid, text, uuid) from public, anon;
+grant execute on function public.give_loyalty_stamp(uuid, text, uuid) to authenticated;
+
+-- Dono marca o prêmio como resgatado: consome os carimbos mais antigos
+-- (meta da loja) e guarda o histórico. Sobras continuam valendo.
+create or replace function public.redeem_loyalty_prize(p_store_id uuid, p_customer_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_store public.stores%rowtype;
+  v_stamp_ids uuid[];
+  v_redemption_id uuid;
+  v_available bigint;
+begin
+  if not public.is_store_owner(p_store_id) then
+    raise exception 'Só o dono desta loja pode resgatar prêmio nela.';
+  end if;
+  select * into v_store from public.stores s where s.id = p_store_id;
+  select array_agg(t.id) into v_stamp_ids from (
+    select ls.id from public.loyalty_stamps ls
+     where ls.store_id = p_store_id and ls.customer_id = p_customer_id
+       and ls.redeemed_at is null
+     order by ls.created_at
+     limit v_store.loyalty_stamps_goal
+     for update
+  ) t;
+  if v_stamp_ids is null or array_length(v_stamp_ids, 1) < v_store.loyalty_stamps_goal then
+    raise exception 'Este cliente ainda não completou os % carimbos do prêmio.',
+      v_store.loyalty_stamps_goal;
+  end if;
+  insert into public.loyalty_redemptions
+    (store_id, customer_id, prize_text, stamps_used, redeemed_by)
+  values (p_store_id, p_customer_id, v_store.loyalty_prize,
+          v_store.loyalty_stamps_goal, auth.uid())
+  returning id into v_redemption_id;
+  update public.loyalty_stamps
+     set redeemed_at = now(), redemption_id = v_redemption_id
+   where id = any (v_stamp_ids);
+  select count(*) into v_available from public.loyalty_stamps ls
+   where ls.store_id = p_store_id and ls.customer_id = p_customer_id
+     and ls.redeemed_at is null;
+  return jsonb_build_object(
+    'redemption_id', v_redemption_id,
+    'prize_text', v_store.loyalty_prize,
+    'stamps_used', v_store.loyalty_stamps_goal,
+    'stamps_available', v_available
+  );
+end;
+$$;
+
+revoke all on function public.redeem_loyalty_prize(uuid, uuid) from public, anon;
+grant execute on function public.redeem_loyalty_prize(uuid, uuid) to authenticated;
+
 -- =====================================================================
 -- Row Level Security
 -- =====================================================================
@@ -270,6 +570,9 @@ alter table public.comments enable row level security;
 alter table public.orders enable row level security;
 alter table public.order_items enable row level security;
 alter table public.product_scans enable row level security;
+alter table public.loyalty_codes enable row level security;
+alter table public.loyalty_stamps enable row level security;
+alter table public.loyalty_redemptions enable row level security;
 
 -- Perfis: leitura pública (nome/foto no comentário); escrita só do próprio.
 drop policy if exists "profiles_select" on public.profiles;
@@ -363,6 +666,23 @@ drop policy if exists "scans_owner_all" on public.product_scans;
 create policy "scans_owner_all" on public.product_scans for all
   using (public.is_store_owner(store_id))
   with check (public.is_store_owner(store_id));
+
+-- Fidelidade: código só o próprio cliente lê (o dono acha o cliente pela
+-- função find_loyalty_customer, sem listar códigos de todo mundo).
+-- Carimbos/resgates: leitura do próprio cliente ou do dono da loja.
+-- SEM política de insert/update/delete: escrita só pelas funções
+-- give_loyalty_stamp / redeem_loyalty_prize (dono conferido no servidor).
+drop policy if exists "loyalty_codes_select_own" on public.loyalty_codes;
+create policy "loyalty_codes_select_own" on public.loyalty_codes for select
+  using (customer_id = auth.uid());
+
+drop policy if exists "loyalty_stamps_select" on public.loyalty_stamps;
+create policy "loyalty_stamps_select" on public.loyalty_stamps for select
+  using (customer_id = auth.uid() or public.is_store_owner(store_id));
+
+drop policy if exists "loyalty_redemptions_select" on public.loyalty_redemptions;
+create policy "loyalty_redemptions_select" on public.loyalty_redemptions for select
+  using (customer_id = auth.uid() or public.is_store_owner(store_id));
 
 -- =====================================================================
 -- Storage: bucket público "media" (vídeos/fotos/logo/modelos GLB)

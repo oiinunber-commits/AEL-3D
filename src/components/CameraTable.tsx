@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Product } from '../lib/types';
 import { brl } from '../lib/types';
-import SceneCanvas, { SIDES, type SideKey } from './SceneCanvas';
+import SceneCanvas, { SCENE_MAX_SCALE, SCENE_MIN_SCALE, SIDES, type SideKey } from './SceneCanvas';
 import { IconRotateL, IconRotateR, IconX } from './icons';
 
 interface Props {
@@ -119,6 +119,7 @@ export default function CameraTable({ product, sides, onToggleSide, totalCents, 
             scale={scale}
             transparent
             spin={spin}
+            onScaleChange={setScale}
             onModelError={() => setModelFailed(true)}
           />
         )}
@@ -157,7 +158,7 @@ export default function CameraTable({ product, sides, onToggleSide, totalCents, 
       )}
 
       <div className="camera-bottom">
-        <div className="hint">Aponte para a mesa · arraste o produto para girar</div>
+        <div className="hint">Aponte para a mesa · tamanho aproximado do real · arraste para girar · pinça ajusta</div>
         <div className="chips" style={{ padding: '0 0 4px' }}>
           <span className="chip on">{product.name.split(' ').slice(0, 2).join(' ')}</span>
           {SIDES.map((s) => (
@@ -174,11 +175,11 @@ export default function CameraTable({ product, sides, onToggleSide, totalCents, 
           <button className="btn small" aria-label="Girar para a esquerda" onClick={() => setSpin((v) => v - 1)}>
             <IconRotateL /> Girar
           </button>
-          <button className="btn small" onClick={() => setScale((v) => Math.max(0.65, +(v - 0.12).toFixed(2)))}>
+          <button className="btn small" onClick={() => setScale((v) => Math.max(SCENE_MIN_SCALE, +(v - 0.12).toFixed(2)))}>
             Menor
           </button>
           <span className="lbl">Tamanho<br />na mesa</span>
-          <button className="btn small" onClick={() => setScale((v) => Math.min(1.55, +(v + 0.12).toFixed(2)))}>
+          <button className="btn small" onClick={() => setScale((v) => Math.min(SCENE_MAX_SCALE, +(v + 0.12).toFixed(2)))}>
             Maior
           </button>
           <button className="btn small" aria-label="Girar para a direita" onClick={() => setSpin((v) => v + 1)}>
